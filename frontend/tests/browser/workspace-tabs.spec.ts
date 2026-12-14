@@ -126,7 +126,7 @@ test('the grid stays mounted and focus stays on the pager while the next page lo
   await next.click()
   await expect(next).toHaveAttribute('aria-disabled', 'true')
   await expect(next).toBeFocused()
-  // The previous page stays visible and read-only with a progress bar.
+  // The previous page stays visible, darkened and read-only under the overlay.
   await expect(page.locator('[data-cell="0:0"]')).toHaveText('1')
   await expect(page.locator('[data-cell="0:0"]')).toHaveAttribute('aria-readonly', 'true')
   await expect(page.getByRole('progressbar', { name: 'Loading rows' })).toBeVisible()

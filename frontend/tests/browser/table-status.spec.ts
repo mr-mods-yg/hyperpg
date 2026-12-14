@@ -58,8 +58,11 @@ test('shows fetched rows and estimated UTF-8 size, including during refresh', as
   })
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(activity(page)).toHaveText('Refreshing rows…')
-  // The current rows stay visible with a slim progress bar while they refresh.
-  await expect(page.getByRole('progressbar', { name: 'Loading rows' })).toBeVisible()
+  // The current rows stay visible but darkened, with a centred
+  // "Refreshing rows" box and square progress bar while they refresh.
+  await expect(page.getByRole('progressbar', { name: 'Refreshing rows' })).toBeVisible()
+  await expect(page.locator('.grid-refresh-box')).toContainText('Refreshing rows…')
+  await expect(page.locator('.data-grid-wrap.is-loading tbody')).toHaveCSS('opacity', '0.45')
   await expect(cell(page)).toHaveText('café')
   await expect(grid(page)).toHaveAttribute('aria-busy', 'true')
   expect(await page.evaluate(() => (window as any).statusTest.grid === document.querySelector('.data-grid-scroll'))).toBe(true)
@@ -139,4 +142,23 @@ test('formats empty and larger fetched pages', async ({ page }) => {
   await page.evaluate(() => { (window as any).statusTest.rows = [['é'.repeat(1024)]] })
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(metrics(page)).toHaveText('1 row · ~2.0 KiB')
+})
+
+test('refresh steps back to a valid page when external changes remove rows', async ({ page }) => {
+  await page.evaluate(() => { (window as any).statusTest.rows = Array.from({ length: 60 }, (_, index) => [`row${index + 1}`]) })
+  await page.getByRole('treeitem', { name: 'items' }).click()
+  await expect(cell(page)).toHaveText('row1')
+  await page.getByLabel('Rows per page').selectOption('25')
+  await expect(cell(page)).toHaveText('row1')
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(cell(page)).toHaveText('row51')
+  // Another session replaces the rows, so the current page no longer exists
+  // even though the table is not empty.
+  await page.evaluate(() => { (window as any).statusTest.rows = [['new1'], ['new2'], ['new3']] })
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(cell(page)).toHaveText('new1')
+  await expect(cell(page, 2)).toHaveText('new3')
+  await expect(page.locator('.pagination-range')).toHaveText('1–3 of 3 rows')
+  await expect(activity(page)).toHaveText('')
 })

@@ -631,6 +631,12 @@ function App() {
             ? { ...extra, rows: [...current.data.rows, ...extra.rows.slice(overlap)], identities: [...current.data.identities, ...extra.identities.slice(overlap)] }
             : normalizeTableData(await readPage(pageSize, pageOffset))
           if (cancelled) return
+          // Another session may have removed rows so this page is now past
+          // the end: step back to the last valid page (see the main read).
+          if (data.rows.length === 0 && data.rowCount > 0) {
+            const clampedOffset = lastValidPageOffset(data.rowCount, pageSize)
+            if (clampedOffset < pageOffset) { setPageOffset(clampedOffset); return }
+          }
           if (!canAppend) setTableSelectionVersion((version) => version + 1)
           current.data = data
           current.limit = pageSize
@@ -668,6 +674,14 @@ function App() {
         .then((result) => {
           if (!cancelled) {
             const data = normalizeTableData(result)
+            // Another session may have removed rows so this page is now past
+            // the end: step back to the last valid page instead of showing an
+            // empty grid for a non-empty table. Changing the offset reruns
+            // this effect for the clamped page; the empty page is not cached.
+            if (data.rows.length === 0 && data.rowCount > 0) {
+              const clampedOffset = lastValidPageOffset(data.rowCount, pageSize)
+              if (clampedOffset < pageOffset) { setPageOffset(clampedOffset); return }
+            }
             const page: CachedTablePage = { queryKey, databaseId: selectedDatabase.id, schema: selectedTable.schema, table: selectedTable.name, offset: pageOffset, refreshKey, data, limit: pageSize, appliedSize: pageSize }
             tablePageCache.set(locationKey, page)
             tablePage.current = page
@@ -1463,7 +1477,7 @@ function App() {
                     queryControls={<TableQueryControls key={`${activeTabId}:${queryKey}`} columns={tableData.columns.map((column) => column.name)} value={tableQuery} disabled={tableBusy || savingChanges} onApply={applyTableQuery} />}
                     ref={gridRef} data={tableData} connectionID={selectedDatabase.id} schema={selectedTable.schema} table={selectedTable.name}
                     queryOptions={tableQuery} onSortChange={(sort) => guardNavigation(() => { setTableQuery({ ...tableQuery, sort }); setPageOffset(0) })}
-                    pageOffset={shownOffset} loading={tableBusy} readOnly={tableStale || !sameTablePage} selectionVersion={tableSelectionVersion} search={rowSearch} onSearchChange={setRowSearch} onDirtyChange={handleDirtyChange} onPendingCountChange={setPendingChangeCount} onSavingChange={setSavingChanges}
+                    pageOffset={shownOffset} loading={tableBusy} loadingLabel={tableStale ? 'Refreshing rows' : 'Loading rows'} readOnly={tableStale || !sameTablePage} selectionVersion={tableSelectionVersion} search={rowSearch} onSearchChange={setRowSearch} onDirtyChange={handleDirtyChange} onPendingCountChange={setPendingChangeCount} onSavingChange={setSavingChanges}
                     onSaved={(rowCountDelta) => {
                       // The grid keeps its "Saved N changes" notice and focus while the page refreshes.
                       const remainingCount = Math.max(0, tableData.rowCount + rowCountDelta)
@@ -1734,6 +1748,10 @@ function normalizeTableData(result: Awaited<ReturnType<typeof PostgresService.Ge
 
 function tablePageKey(databaseId: string, schema: string, table: string, offset: number, queryKey: string) {
   return JSON.stringify([databaseId, schema, table, offset, queryKey])
+}
+
+function lastValidPageOffset(rowCount: number, pageSize: number): number {
+  return rowCount > 0 && pageSize > 0 ? Math.floor((rowCount - 1) / pageSize) * pageSize : 0
 }
 
 function sliceTablePage(data: TableData, limit: number): TableData {
