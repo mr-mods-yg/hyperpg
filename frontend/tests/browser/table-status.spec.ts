@@ -58,8 +58,11 @@ test('shows fetched rows and estimated UTF-8 size, including during refresh', as
   })
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(activity(page)).toHaveText('Refreshing rows…')
-  // The current rows stay visible with a slim progress bar while they refresh.
-  await expect(page.getByRole('progressbar', { name: 'Loading rows' })).toBeVisible()
+  // The current rows stay visible but darkened, with a centred
+  // "Refreshing rows" box and square progress bar while they refresh.
+  await expect(page.getByRole('progressbar', { name: 'Refreshing rows' })).toBeVisible()
+  await expect(page.locator('.grid-refresh-box')).toContainText('Refreshing rows…')
+  await expect(page.locator('.data-grid-wrap.is-loading tbody')).toHaveCSS('opacity', '0.45')
   await expect(cell(page)).toHaveText('café')
   await expect(grid(page)).toHaveAttribute('aria-busy', 'true')
   expect(await page.evaluate(() => (window as any).statusTest.grid === document.querySelector('.data-grid-scroll'))).toBe(true)

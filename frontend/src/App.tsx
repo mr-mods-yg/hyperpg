@@ -1477,7 +1477,7 @@ function App() {
                     queryControls={<TableQueryControls key={`${activeTabId}:${queryKey}`} columns={tableData.columns.map((column) => column.name)} value={tableQuery} disabled={tableBusy || savingChanges} onApply={applyTableQuery} />}
                     ref={gridRef} data={tableData} connectionID={selectedDatabase.id} schema={selectedTable.schema} table={selectedTable.name}
                     queryOptions={tableQuery} onSortChange={(sort) => guardNavigation(() => { setTableQuery({ ...tableQuery, sort }); setPageOffset(0) })}
-                    pageOffset={shownOffset} loading={tableBusy} readOnly={tableStale || !sameTablePage} selectionVersion={tableSelectionVersion} search={rowSearch} onSearchChange={setRowSearch} onDirtyChange={handleDirtyChange} onPendingCountChange={setPendingChangeCount} onSavingChange={setSavingChanges}
+                    pageOffset={shownOffset} loading={tableBusy} loadingLabel={tableStale ? 'Refreshing rows' : 'Loading rows'} readOnly={tableStale || !sameTablePage} selectionVersion={tableSelectionVersion} search={rowSearch} onSearchChange={setRowSearch} onDirtyChange={handleDirtyChange} onPendingCountChange={setPendingChangeCount} onSavingChange={setSavingChanges}
                     onSaved={(rowCountDelta) => {
                       // The grid keeps its "Saved N changes" notice and focus while the page refreshes.
                       const remainingCount = Math.max(0, tableData.rowCount + rowCountDelta)

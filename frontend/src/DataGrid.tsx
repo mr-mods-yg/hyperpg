@@ -19,8 +19,10 @@ type Props = {
   // Offset of the first row in `data`. When the owner changes it before the
   // new page arrives, rows keep the numbers of the page that is displayed.
   pageOffset: number
-  // While true the current rows stay visible but read-only, with a progress bar.
+  // While true the current rows stay visible but read-only, darkened under a
+  // centred progress overlay labelled `loadingLabel`.
   loading: boolean
+  loadingLabel?: string
   readOnly: boolean
   selectionVersion: number
   search: string
@@ -71,7 +73,7 @@ const focusIsFree = (grid: HTMLElement | null) => {
   return !focused || focused === document.body || !!grid?.contains(focused)
 }
 
-const DataGrid = forwardRef<DataGridHandle, Props>(function DataGrid({ data, queryControls, connectionID, schema, table, pageOffset, loading, readOnly, selectionVersion, search, onSearchChange, onDirtyChange, onSavingChange, onSaved, queryOptions = emptyTableQuery(), onSort, onSortChange, onPendingCountChange, toolbarStart, toolbarEnd, footer }, ref) {
+const DataGrid = forwardRef<DataGridHandle, Props>(function DataGrid({ data, queryControls, connectionID, schema, table, pageOffset, loading, loadingLabel = 'Loading rows', readOnly, selectionVersion, search, onSearchChange, onDirtyChange, onSavingChange, onSaved, queryOptions = emptyTableQuery(), onSort, onSortChange, onPendingCountChange, toolbarStart, toolbarEnd, footer }, ref) {
   const [draft, setDraftState] = useState<Draft>(emptyDraft)
   // Saved values stay on screen (read-only) until the refreshed page arrives.
   const [overlay, setOverlay] = useState<Draft | null>(null)
@@ -598,7 +600,7 @@ const DataGrid = forwardRef<DataGridHandle, Props>(function DataGrid({ data, que
       event.preventDefault()
       if (!(event.target as HTMLElement).closest('[data-cell], .row-index')) openMenu(event.clientX, event.clientY, null)
     }}>
-      {loading ? <div className="grid-progress" role="progressbar" aria-label="Loading rows" /> : null}
+      {loading ? <div className="grid-refresh-overlay"><div className="grid-refresh-box" role="progressbar" aria-label={loadingLabel} aria-busy="true"><span className="grid-refresh-label">{loadingLabel}…</span><span className="grid-refresh-bar" aria-hidden="true"><span className="grid-refresh-fill" /></span></div></div> : null}
       <div className="data-grid-scroll">
         <table className="data-grid selectable-grid" role="grid" aria-label={`${schema}.${table} data`} aria-multiselectable="true" aria-busy={saving || loading} aria-readonly={locked || undefined} aria-rowcount={data.rowCount + view.added.length + 1}>
           <thead><tr role="row" aria-rowindex={1}><th className="row-index-heading" role="columnheader">#</th>{data.columns.map((column, columnIndex) => {

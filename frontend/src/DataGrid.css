@@ -1,15 +1,27 @@
 /* Grid behaviour styles owned by DataGrid.tsx. Theme colours come from style.css tokens. */
 
-/* Loading: keep the previous rows visible, dimmed, with a slim indeterminate bar. */
+/* Loading: keep the previous rows visible but darkened, with a centred box
+   holding the status label and a simple square indeterminate bar. */
 .data-grid-wrap { position: relative; }
-.data-grid-wrap.is-loading .data-grid tbody { opacity: .6; transition: opacity .2s ease .15s; }
-.grid-progress {
-  position: absolute; top: 0; right: 0; left: 0; z-index: 6; height: 2px; overflow: hidden;
-  background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none;
+.data-grid-wrap.is-loading .data-grid tbody { opacity: .45; transition: opacity .2s ease .15s; }
+.grid-refresh-overlay {
+  position: absolute; inset: 0; z-index: 6; display: grid; place-items: center;
+  pointer-events: none;
 }
-.grid-progress::after {
+.grid-refresh-box {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 14px 20px; color: var(--ink); background: var(--white);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover); font-size: var(--text-sm); font-weight: 600;
+}
+.grid-refresh-bar {
+  position: relative; width: 180px; height: 10px; overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 2px;
+}
+.grid-refresh-fill {
   position: absolute; top: 0; bottom: 0; left: -40%; width: 40%;
-  background: var(--accent); border-radius: 2px; content: ""; animation: grid-progress 1.1s ease-in-out infinite;
+  background: var(--accent); animation: grid-progress 1.1s ease-in-out infinite;
 }
 @keyframes grid-progress { to { left: 100%; } }
 
@@ -58,6 +70,6 @@
 .grid-feedback-undo.ui-button { flex: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .grid-progress::after { left: 0; width: 100%; opacity: .6; animation: none; }
+  .grid-refresh-fill { left: 0; width: 100%; opacity: .6; animation: none; }
   .data-grid-wrap.is-loading .data-grid tbody { transition: none; }
 }

@@ -64,7 +64,7 @@ test('resizes in place, reuses cached rows and appends the missing range', async
   await expect(page.getByRole('button', { name: 'Add row' })).toBeDisabled()
   await expect(page.locator('.table-loading')).toHaveCount(0)
   await expect(page.locator('.table-status-activity')).toHaveText('Loading rows…')
-  // Existing rows stay visible with a slim progress bar while the rest load.
+  // Existing rows stay visible, darkened under the centred progress overlay.
   await expect(page.getByRole('progressbar', { name: 'Loading rows' })).toBeVisible()
   expect(await page.evaluate(() => {
     const state = (window as any).pageSizeTest
