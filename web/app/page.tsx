@@ -244,8 +244,8 @@ export default function Home() {
             <a className="btn btn-ghost" href={REPO} target="_blank" rel="noreferrer">
               GitHub
             </a>
-            <a className="btn btn-primary" href="#download">
-              Download free
+            <a className="btn btn-primary" href="https://github.com/sponsors/mr-mods-yg" target="_blank" rel="noreferrer">
+              Sponsor
             </a>
           </div>
         </div>
