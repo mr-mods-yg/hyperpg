@@ -4,6 +4,20 @@ All notable changes to HyperPG are documented here. This changelog follows [Keep
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-14
+
+### Added
+
+- Marketing website in `web/` (Next.js): a calm, light landing page with download buttons for the latest stable installers, alternating feature showcases, and FAQs.
+
+### Changed
+
+- While rows load or refresh, the previous rows stay visible but darkened under a centred status box with a square progress bar ("Refreshing rows…" for refreshes, "Loading rows…" for paging and resizing), replacing the slim top progress bar.
+
+### Fixed
+
+- Refreshing after another session removed rows no longer strands you on an empty page: the grid steps back to the last valid page instead of showing an empty grid for a non-empty table.
+
 ## [1.0.12] - 2026-11-17
 
 ### Added

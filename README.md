@@ -4,7 +4,7 @@ HyperPG is a lightweight desktop client for browsing PostgreSQL databases. Paste
 
 ## Download
 
-The latest stable release is **[v1.0.12](https://github.com/mr-mods-yg/hyperpg/releases/tag/v1.0.12)**. Download the build for your system:
+The latest stable release is **[v1.0.13](https://github.com/mr-mods-yg/hyperpg/releases/tag/v1.0.13)**. Download the build for your system:
 
 - [Windows setup installer](https://github.com/mr-mods-yg/hyperpg/releases/latest/download/hyperpg-windows-amd64-setup.exe)
 - [Linux x64](https://github.com/mr-mods-yg/hyperpg/releases/latest/download/hyperpg-linux-amd64.tar.gz)
@@ -65,6 +65,7 @@ Include `COMMIT` when using an explicit transaction; an unfinished transaction i
 - `internal/database/` contains PostgreSQL services, local connection storage, file operations, and their tests.
 - `internal/updates/` contains release checks and platform update helpers.
 - `frontend/` contains the React interface and generated Wails bindings.
+- `web/` contains the marketing website (Next.js) with feature highlights and download links.
 - `scripts/release/` contains release-note generation and its tests.
 - `build/` contains platform packaging and task definitions.
 
