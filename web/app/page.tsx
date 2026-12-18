@@ -195,64 +195,56 @@ function VisualExport() {
 }
 
 function MossHeroArt() {
+  const cols = 48;
+  const rows = 14;
+  const step = 26;
+  const dots: { x: number; y: number; r: number; fill: string; opacity: number }[] = [];
+
+  for (let c = 0; c < cols; c++) {
+    const waveY = 6.5 + Math.sin(c * 0.22) * 3.1 + Math.cos(c * 0.11) * 1.1;
+    for (let r = 0; r < rows; r++) {
+      const dist = r - waveY;
+      const absDist = Math.abs(dist);
+      if (absDist > 4.2) continue;
+      const strength = Math.max(0, 1 - absDist / 4.2);
+      const radius = Number((1.2 + strength * 6.2).toFixed(2));
+      const isAccentBand = dist > -0.7 && dist < 1.1;
+      dots.push({
+        x: c * step + 13,
+        y: r * step + 13,
+        r: radius,
+        fill: isAccentBand ? "#F2D366" : "#A3E35F",
+        opacity: Number((0.18 + strength * 0.42).toFixed(2)),
+      });
+    }
+  }
+
+  const stars = [
+    { x: 112, y: 64, s: 4 },
+    { x: 1084, y: 88, s: 4 },
+    { x: 248, y: 174, s: 3 },
+    { x: 952, y: 186, s: 3 },
+  ];
+
   return (
     <div className="hero-art" aria-hidden="true">
-      <svg viewBox="0 0 1200 520" preserveAspectRatio="xMidYMid slice">
-        <defs>
-          <pattern id="moss-dots-primary" width="22" height="22" patternUnits="userSpaceOnUse">
-            <circle cx="11" cy="11" r="2.6" fill="#A3E35F" fillOpacity="0.24" />
-          </pattern>
-          <pattern id="moss-dots-accent" width="22" height="22" patternUnits="userSpaceOnUse">
-            <circle cx="11" cy="11" r="2" fill="#F2D366" fillOpacity="0.28" />
-          </pattern>
-          <linearGradient id="moss-wave-mask" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#fff" stopOpacity="0.9" />
-            <stop offset="55%" stopColor="#fff" stopOpacity="0.55" />
-            <stop offset="100%" stopColor="#fff" stopOpacity="0.15" />
-          </linearGradient>
-        </defs>
-
-        {/* Sweeping halftone wave inspired by Moss */}
-        <path
-          d="M-60,360 C180,210 340,460 590,330 C830,205 990,410 1260,240 L1260,520 L-60,520 Z"
-          fill="url(#moss-dots-primary)"
-          opacity="0.7"
-        />
-        <path
-          d="M-60,415 C210,275 380,485 620,365 C860,245 1030,435 1260,295 L1260,520 L-60,520 Z"
-          fill="url(#moss-dots-accent)"
-          opacity="0.55"
-        />
-
-        {/* Pixel starbursts & ambient particles */}
-        <g fill="#F2D366" fillOpacity="0.7">
-          {/* Starburst top-left */}
-          <rect x="136" y="76" width="4" height="4" rx="1" />
-          <rect x="136" y="64" width="4" height="4" rx="1" />
-          <rect x="136" y="88" width="4" height="4" rx="1" />
-          <rect x="124" y="76" width="4" height="4" rx="1" />
-          <rect x="148" y="76" width="4" height="4" rx="1" />
-
-          {/* Starburst top-right */}
-          <rect x="1030" y="96" width="5" height="5" rx="1" />
-          <rect x="1030" y="82" width="5" height="5" rx="1" />
-          <rect x="1030" y="110" width="5" height="5" rx="1" />
-          <rect x="1016" y="96" width="5" height="5" rx="1" />
-          <rect x="1044" y="96" width="5" height="5" rx="1" />
-
-          {/* Starburst mid-left */}
-          <rect x="216" y="218" width="3.5" height="3.5" rx="1" />
-          <rect x="216" y="208" width="3.5" height="3.5" rx="1" />
-          <rect x="216" y="228" width="3.5" height="3.5" rx="1" />
-          <rect x="206" y="218" width="3.5" height="3.5" rx="1" />
-          <rect x="226" y="218" width="3.5" height="3.5" rx="1" />
-
-          {/* Scattered ambient dots */}
-          <circle cx="290" cy="68" r="2.5" />
-          <circle cx="910" cy="62" r="2.5" />
-          <circle cx="975" cy="188" r="2" />
-          <circle cx="108" cy="160" r="2" />
-          <circle cx="835" cy="142" r="2" />
+      <svg viewBox="0 0 1248 364" preserveAspectRatio="xMidYMax slice">
+        {dots.map((d, idx) => (
+          <circle key={idx} cx={d.x} cy={d.y} r={d.r} fill={d.fill} fillOpacity={d.opacity} />
+        ))}
+        <g fill="#F2D366" fillOpacity="0.58">
+          {stars.map((st, idx) => (
+            <g key={idx}>
+              <rect x={st.x} y={st.y} width={st.s} height={st.s} />
+              <rect x={st.x} y={st.y - st.s * 2.2} width={st.s} height={st.s} />
+              <rect x={st.x} y={st.y + st.s * 2.2} width={st.s} height={st.s} />
+              <rect x={st.x - st.s * 2.2} y={st.y} width={st.s} height={st.s} />
+              <rect x={st.x + st.s * 2.2} y={st.y} width={st.s} height={st.s} />
+            </g>
+          ))}
+          <circle cx="364" cy="52" r="2.2" />
+          <circle cx="888" cy="48" r="2.2" />
+          <circle cx="164" cy="212" r="2" />
         </g>
       </svg>
     </div>
@@ -321,10 +313,6 @@ export default function Home() {
         <section className="hero">
           <MossHeroArt />
           <div className="container">
-            <div className="hero-badge">
-              <span className="hero-badge-dot" aria-hidden="true" />
-              Open-source · Windows &amp; Linux
-            </div>
             <h1>
               PostgreSQL, made <em>effortless</em> to browse and edit.
             </h1>
