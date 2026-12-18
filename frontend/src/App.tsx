@@ -17,7 +17,7 @@ import './workspace.css'
 import './App.css'
 
 type View = 'data' | 'structure'
-type Theme = 'light' | 'dark' | 'cream' | 'discord'
+type Theme = 'moss' | 'light' | 'dark' | 'cream' | 'discord'
 type WorkspaceTab = { id: string; kind: 'table' | 'script'; connectionId: string; database: { id: string; name: string }; table?: TableInfo; title: string; path?: string; savedContent?: string }
 type UpdateChannel = 'stable' | 'nightly'
 type ShortcutAction = 'refresh' | 'closeTab' | 'newScript' | 'runScript' | 'saveChanges' | 'settings'
@@ -228,9 +228,9 @@ function App() {
   const [theme, setTheme] = useState<Theme>(() => {
     try {
       const savedTheme = localStorage.getItem('hyperpg-theme')
-      return savedTheme === 'dark' || savedTheme === 'cream' || savedTheme === 'discord' ? savedTheme : 'light'
+      return savedTheme === 'moss' || savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'cream' || savedTheme === 'discord' ? savedTheme : 'moss'
     } catch {
-      return 'light'
+      return 'moss'
     }
   })
   const [fontSizePx, setFontSizePx] = useState(() => {
@@ -281,7 +281,7 @@ function App() {
   const loadedBytes = useMemo(() => tableData?.rows.length ? new TextEncoder().encode(JSON.stringify(tableData.rows)).byteLength : 0, [tableData])
   const tableActivity = savingChanges ? 'Saving changes' : tableBusy ? tableStale ? 'Refreshing rows' : 'Loading rows' : ''
   const sidebarMaxWidth = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, window.innerWidth - 320))
-  const themeValues: Theme[] = ['light', 'cream', 'dark', 'discord']
+  const themeValues: Theme[] = ['moss', 'light', 'cream', 'dark', 'discord']
   const updateChannelValues: UpdateChannel[] = ['stable', 'nightly']
 
   useEffect(() => {
@@ -1671,6 +1671,11 @@ function App() {
           <div hidden={settingsCategory !== 'appearance'}><div className="settings-section">
             <span className="field-label">Appearance</span>
             <div className="theme-options" role="radiogroup" aria-label="Color theme">
+              <button className={`theme-option ${theme === 'moss' ? 'is-selected' : ''}`} type="button" role="radio" aria-checked={theme === 'moss'} tabIndex={theme === 'moss' ? 0 : -1} onKeyDown={(event) => handleRadioGroupKeyDown(event, themeValues, theme, setTheme)} onClick={() => setTheme('moss')}>
+                <span className="theme-preview theme-preview-moss"><i /><i /><i /><b /></span>
+                <span className="theme-option-copy"><strong>Moss</strong></span>
+                <span className="theme-radio" />
+              </button>
               <button className={`theme-option ${theme === 'light' ? 'is-selected' : ''}`} type="button" role="radio" aria-checked={theme === 'light'} tabIndex={theme === 'light' ? 0 : -1} onKeyDown={(event) => handleRadioGroupKeyDown(event, themeValues, theme, setTheme)} onClick={() => setTheme('light')}>
                 <span className="theme-preview theme-preview-light"><i /><i /><i /><b /></span>
                 <span className="theme-option-copy"><strong>Light</strong></span>

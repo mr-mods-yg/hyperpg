@@ -7,8 +7,8 @@ function Logo() {
   return (
     <a className="brand" href="#top" aria-label="HyperPG home">
       <svg viewBox="0 0 64 64" aria-hidden="true">
-        <rect width="64" height="64" rx="14" fill="#2e6b45" />
-        <g fill="none" stroke="#d9efcf" strokeWidth="3.5">
+        <rect width="64" height="64" rx="14" fill="#1A231C" stroke="#A3E35F" strokeOpacity="0.35" strokeWidth="2" />
+        <g fill="none" stroke="#A3E35F" strokeWidth="3.5">
           <ellipse cx="32" cy="18" rx="17" ry="7" />
           <path d="M15 18v28c0 3.9 7.6 7 17 7s17-3.1 17-7V18" />
           <path d="M15 32c0 3.9 7.6 7 17 7s17-3.1 17-7" />
@@ -194,6 +194,71 @@ function VisualExport() {
   );
 }
 
+function MossHeroArt() {
+  return (
+    <div className="hero-art" aria-hidden="true">
+      <svg viewBox="0 0 1200 520" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <pattern id="moss-dots-primary" width="22" height="22" patternUnits="userSpaceOnUse">
+            <circle cx="11" cy="11" r="2.6" fill="#A3E35F" fillOpacity="0.24" />
+          </pattern>
+          <pattern id="moss-dots-accent" width="22" height="22" patternUnits="userSpaceOnUse">
+            <circle cx="11" cy="11" r="2" fill="#F2D366" fillOpacity="0.28" />
+          </pattern>
+          <linearGradient id="moss-wave-mask" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#fff" stopOpacity="0.9" />
+            <stop offset="55%" stopColor="#fff" stopOpacity="0.55" />
+            <stop offset="100%" stopColor="#fff" stopOpacity="0.15" />
+          </linearGradient>
+        </defs>
+
+        {/* Sweeping halftone wave inspired by Moss */}
+        <path
+          d="M-60,360 C180,210 340,460 590,330 C830,205 990,410 1260,240 L1260,520 L-60,520 Z"
+          fill="url(#moss-dots-primary)"
+          opacity="0.7"
+        />
+        <path
+          d="M-60,415 C210,275 380,485 620,365 C860,245 1030,435 1260,295 L1260,520 L-60,520 Z"
+          fill="url(#moss-dots-accent)"
+          opacity="0.55"
+        />
+
+        {/* Pixel starbursts & ambient particles */}
+        <g fill="#F2D366" fillOpacity="0.7">
+          {/* Starburst top-left */}
+          <rect x="136" y="76" width="4" height="4" rx="1" />
+          <rect x="136" y="64" width="4" height="4" rx="1" />
+          <rect x="136" y="88" width="4" height="4" rx="1" />
+          <rect x="124" y="76" width="4" height="4" rx="1" />
+          <rect x="148" y="76" width="4" height="4" rx="1" />
+
+          {/* Starburst top-right */}
+          <rect x="1030" y="96" width="5" height="5" rx="1" />
+          <rect x="1030" y="82" width="5" height="5" rx="1" />
+          <rect x="1030" y="110" width="5" height="5" rx="1" />
+          <rect x="1016" y="96" width="5" height="5" rx="1" />
+          <rect x="1044" y="96" width="5" height="5" rx="1" />
+
+          {/* Starburst mid-left */}
+          <rect x="216" y="218" width="3.5" height="3.5" rx="1" />
+          <rect x="216" y="208" width="3.5" height="3.5" rx="1" />
+          <rect x="216" y="228" width="3.5" height="3.5" rx="1" />
+          <rect x="206" y="218" width="3.5" height="3.5" rx="1" />
+          <rect x="226" y="218" width="3.5" height="3.5" rx="1" />
+
+          {/* Scattered ambient dots */}
+          <circle cx="290" cy="68" r="2.5" />
+          <circle cx="910" cy="62" r="2.5" />
+          <circle cx="975" cy="188" r="2" />
+          <circle cx="108" cy="160" r="2" />
+          <circle cx="835" cy="142" r="2" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+
 /* ------------------------------------ page ----------------------------------- */
 
 const faqs = [
@@ -254,7 +319,12 @@ export default function Home() {
       <main id="top">
         {/* Hero */}
         <section className="hero">
+          <MossHeroArt />
           <div className="container">
+            <div className="hero-badge">
+              <span className="hero-badge-dot" aria-hidden="true" />
+              Open-source · Windows &amp; Linux
+            </div>
             <h1>
               PostgreSQL, made <em>effortless</em> to browse and edit.
             </h1>

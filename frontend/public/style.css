@@ -1,5 +1,5 @@
 /* HyperPG stylesheet.
-   1. Design tokens: one shared block, then one color block per theme (Light, Cream, Dark, Discord)
+   1. Design tokens: one shared block, then one color block per theme (Moss, Light, Cream, Dark, Discord)
    2. Base elements, focus, scrollbars and motion
    3. Shell, sidebar and navigation tree
    4. Topbar and workspace chrome
@@ -124,6 +124,65 @@
   --accent-shadow: var(--focus-halo);
   --spinner-border: var(--line-strong);
   --control-shadow: var(--shadow-xs);
+}
+
+:root[data-theme="moss"] {
+  color-scheme: dark;
+  --paper: #0f1511;
+  --white: #1a231c;
+  --surface-raised: #212d24;
+  --input-surface: #131a15;
+  --rail: #121914;
+  --rail-raised: #1a231c;
+  --ink: #eef4ea;
+  --muted: #9fb19d;
+  --quiet: #788a76;
+  --line: #27352a;
+  --line-strong: #374a3b;
+  --input-border: #566c5a;
+  --accent: #a3e35f;
+  --accent-hover: #b4ec78;
+  --accent-foreground: #0f1511;
+  --accent-surface: #223220;
+  --accent-text: #a3e35f;
+  --focus-ring: #a3e35f;
+  --focus-halo: rgba(163, 227, 95, .22);
+  --control-hover: #243227;
+  --nav-hover: #1c261f;
+  --nav-selected: #263629;
+  --danger: #ff7d7f;
+  --danger-pale: #33181a;
+  --danger-border: #592a2e;
+  --warning: #f2d366;
+  --warning-pale: #2d2815;
+  --warning-border: #5a4e24;
+  --success: #a3e35f;
+  --success-pale: #1d2d1a;
+  --row-added: #1b2b19;
+  --row-deleted: #33181a;
+  --row-deleted-ink: #ff9c9e;
+  --cell-edited: #2d2715;
+  --cell-edited-mark: #f2d366;
+  --grid-head: #1e2920;
+  --grid-zebra: #161e18;
+  --grid-hover: #233026;
+  --grid-index: #151d17;
+  --grid-index-head: #1e2920;
+  --grid-selection: #2c3d2f;
+  --scrollbar-thumb: #344638;
+  --scrollbar-thumb-hover: #566c5a;
+  --scrim: rgba(5, 8, 6, .62);
+  --shadow-xs: none;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, .34);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, .54), 0 2px 8px rgba(0, 0, 0, .32);
+  --shadow-modal: 0 24px 72px rgba(0, 0, 0, .6), 0 3px 14px rgba(0, 0, 0, .3);
+  --sql-keyword: #a3e35f;
+  --sql-type: #7fd8be;
+  --sql-function: #c8eb8d;
+  --sql-string: #f2d366;
+  --sql-number: #f4a97d;
+  --sql-comment: #7d907b;
+  --sql-operator: #9fb19d;
 }
 
 :root[data-theme="cream"] {
@@ -705,6 +764,10 @@ button, input, select, textarea {
 .theme-preview i { display: block; flex: 1; height: 10px; margin-top: 2px; border: 1px solid; border-radius: 2px; }
 .theme-preview b { position: absolute; top: 19px; right: 6px; bottom: 6px; left: calc(22% + 11px); border: 1px solid; border-radius: 2px; }
 /* Previews show each theme's own palette, so they use literal colors. */
+.theme-preview-moss { background: #0f1511; border-color: #374a3b; }
+.theme-preview-moss::before { background: #121914; }
+.theme-preview-moss i, .theme-preview-moss b { background: #1a231c; border-color: #27352a; }
+.theme-preview-moss i:first-child { border-color: #a3e35f; }
 .theme-preview-light { background: #fafbfc; border-color: #e5e8ee; }
 .theme-preview-light::before { background: #f4f5f8; }
 .theme-preview-light i, .theme-preview-light b { background: #ffffff; border-color: #e5e8ee; }

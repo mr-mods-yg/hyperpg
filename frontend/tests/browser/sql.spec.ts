@@ -148,7 +148,7 @@ test('formats SQL, completes schema names, and runs the statement at the cursor'
   await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('customers')
 })
 
-for (const theme of ['light', 'dark', 'cream', 'discord']) {
+for (const theme of ['moss', 'light', 'dark', 'cream', 'discord']) {
   test(`SQL controls stay aligned and readable in the ${theme} theme`, async ({ page }) => {
     await page.addInitScript((theme) => localStorage.setItem('hyperpg-theme', theme), theme)
     await page.route('**/bindings/changeme/internal/database/postgresservice.*', route => route.fulfill({ contentType: 'text/javascript', body: postgresFixture }))

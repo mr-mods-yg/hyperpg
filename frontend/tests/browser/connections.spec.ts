@@ -315,7 +315,7 @@ test('large-text connection actions stay visible through errors and busy states'
 })
 
 test('connection dialog explanatory text is readable across themes', async ({ page }) => {
-  for (const theme of ['light', 'dark', 'cream', 'discord']) {
+  for (const theme of ['moss', 'light', 'dark', 'cream', 'discord']) {
     await page.evaluate(theme => localStorage.setItem('hyperpg-theme', theme), theme)
     await page.reload()
     await page.locator('.topbar').getByRole('button', { name: 'Add connection', exact: true }).click()

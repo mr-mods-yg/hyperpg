@@ -7,12 +7,13 @@
     <script>
       try {
         const theme = localStorage.getItem('hyperpg-theme')
-        if (['light', 'cream', 'dark', 'discord'].includes(theme)) document.documentElement.dataset.theme = theme
-      } catch { /* Use the default theme when storage is unavailable. */ }
+        document.documentElement.dataset.theme = ['moss', 'light', 'cream', 'dark', 'discord'].includes(theme) ? theme : 'moss'
+      } catch {
+        document.documentElement.dataset.theme = 'moss'
+      }
     </script>
     <link rel="stylesheet" href="/style.css" />
-    <meta name="theme-color" content="#fafbfc" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111215" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#0f1511" />
     <title>HyperPG — PostgreSQL explorer</title>
   </head>
   <body>

@@ -185,8 +185,8 @@ test('narrow table controls disclose search, export, and filters by keyboard', a
   await expect(page.getByLabel('Filter 1 column')).toBeVisible()
 })
 
-test('Structure markers and secondary labels use readable text in all four themes', async ({ page }) => {
-  for (const theme of ['light', 'dark', 'cream', 'discord']) {
+test('Structure markers and secondary labels use readable text in all themes', async ({ page }) => {
+  for (const theme of ['moss', 'light', 'dark', 'cream', 'discord']) {
     await page.evaluate((theme) => localStorage.setItem('hyperpg-theme', theme), theme)
     await page.reload()
     await page.getByRole('tab', { name: 'Structure', exact: true }).click()
