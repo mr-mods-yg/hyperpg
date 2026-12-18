@@ -4,6 +4,16 @@ All notable changes to HyperPG are documented here. This changelog follows [Keep
 
 ## [Unreleased]
 
+## [1.0.14] - 2026-12-18
+
+### Added
+
+- **Moss** theme (`#0F1511` background, `#1A231C` surface, `#A3E35F` primary, `#F2D366` accent, `#EEF4EA` text) added to the desktop app as the new default theme alongside Light, Cream, Dark, and Discord.
+
+### Changed
+
+- Updated the marketing website in `web/` to the **Moss** dark theme with halftone wave and starburst hero artwork.
+
 ## [1.0.13] - 2026-12-14
 
 ### Added
