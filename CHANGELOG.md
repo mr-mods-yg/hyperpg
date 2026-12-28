@@ -4,11 +4,14 @@ All notable changes to HyperPG are documented here. This changelog follows [Keep
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-12-28
+
 ### Changed
 
 - Show table rows before the exact total finishes loading. Use indexed cursors for adjacent pages where available and cancel obsolete reads.
 - Render the visible area of wide grids and stream Excel workbooks to disk with cancellation during finalization.
 - Store workspace drafts in IndexedDB, migrating existing drafts on startup.
+- Refine the website's Moss typography and artwork, and use a static refresh illustration.
 
 ### Fixed
 
