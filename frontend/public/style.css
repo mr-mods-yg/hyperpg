@@ -592,9 +592,9 @@ button, input, select, textarea {
 .data-grid .row-index-heading, .data-grid .row-index { position: sticky; left: 0; width: 44px; min-width: 44px; padding: 0 9px; color: var(--muted); font-family: var(--font-mono); font-size: var(--text-xs); text-align: right; box-shadow: inset -1px 0 var(--line-strong); }
 .data-grid .row-index-heading { z-index: 3; background: var(--grid-index-head); }
 .data-grid .row-index { z-index: 1; background: var(--grid-index); }
-.data-grid tbody tr:nth-child(even) td { background: var(--grid-zebra); }
-.data-grid tbody tr:nth-child(even) .row-index { background: var(--grid-index-head); }
-.data-grid tbody tr:hover td, .data-grid tbody tr:nth-child(even):hover td, .data-grid tbody tr:hover .row-index, .data-grid tbody tr:nth-child(even):hover .row-index { background: var(--grid-hover); }
+.data-grid tbody tr.is-grid-even td { background: var(--grid-zebra); }
+.data-grid tbody tr.is-grid-even .row-index { background: var(--grid-index-head); }
+.data-grid tbody tr:hover td, .data-grid tbody tr.is-grid-even:hover td, .data-grid tbody tr:hover .row-index, .data-grid tbody tr.is-grid-even:hover .row-index { background: var(--grid-hover); }
 
 .cell-text { display: block; overflow: hidden; text-overflow: ellipsis; }
 .cell-value-scroll { width: 100%; overflow: hidden; white-space: nowrap; }
@@ -615,12 +615,12 @@ button, input, select, textarea {
 .selectable-grid td.is-active .cell-value-scroll > * { width: max-content; max-width: none; text-overflow: clip; }
 /* Staged edits: added rows get a green tint and edge, deleted rows a red tint with
    strikethrough on every value, edited cells an amber tint and corner mark. */
-.selectable-grid tbody tr.is-added td, .selectable-grid tbody tr.is-added:nth-child(even) td { color: var(--ink); background: var(--row-added); }
+.selectable-grid tbody tr.is-added td, .selectable-grid tbody tr.is-added.is-grid-even td { color: var(--ink); background: var(--row-added); }
 .selectable-grid tbody tr.is-added .row-index { color: var(--success); box-shadow: inset 3px 0 var(--success), inset -1px 0 var(--line-strong); }
-.selectable-grid tbody tr.is-deleted td, .selectable-grid tbody tr.is-deleted:nth-child(even) td { color: var(--row-deleted-ink); background: var(--row-deleted); }
+.selectable-grid tbody tr.is-deleted td, .selectable-grid tbody tr.is-deleted.is-grid-even td { color: var(--row-deleted-ink); background: var(--row-deleted); }
 .selectable-grid tbody tr.is-deleted .row-index { box-shadow: inset 3px 0 var(--danger), inset -1px 0 var(--line-strong); }
 .selectable-grid tbody tr.is-deleted td, .selectable-grid tbody tr.is-deleted .cell-value-scroll > * { text-decoration: line-through; text-decoration-color: currentColor; text-decoration-thickness: 1px; }
-.selectable-grid tbody tr td.is-changed, .selectable-grid tbody tr:nth-child(even) td.is-changed, .selectable-grid tbody tr:hover td.is-changed { background: var(--cell-edited); }
+.selectable-grid tbody tr td.is-changed, .selectable-grid tbody tr.is-grid-even td.is-changed, .selectable-grid tbody tr:hover td.is-changed { background: var(--cell-edited); }
 .selectable-grid td.is-changed::after { position: absolute; top: 0; right: 0; width: 0; height: 0; border-top: 8px solid var(--cell-edited-mark); border-left: 8px solid transparent; content: ""; }
 .selectable-grid tbody tr td.is-selected, .selectable-grid tbody tr:hover td.is-selected { z-index: 0; overflow: visible; background: var(--grid-selection); }
 /* Draw only exposed edges so adjacent selected cells share one outline.

@@ -246,6 +246,60 @@ test('delete from the context menu removes the branch and opens the next saved c
   expect((await state(page)).deleted).toEqual(['primary'])
 })
 
+test('finishing a delayed delete preserves newer edits on another connection', async ({ page }) => {
+  const delayed = postgresFixture.replace('export async function DeleteSavedConnection(id) {', 'export async function DeleteSavedConnection(id) { await new Promise(resolve => { window.finishDelete = resolve });')
+  await page.route('**/bindings/changeme/internal/database/postgresservice.*', route => route.fulfill({ contentType: 'text/javascript', body: delayed }))
+  await page.reload()
+  await connections(page).getByRole('button', { name: 'Delete Development', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete connection', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => typeof (window as any).finishDelete)).toBe('function')
+
+  await connections(page).getByRole('treeitem', { name: 'Reporting', exact: true }).click()
+  await databases(page, 'Reporting').getByRole('group', { name: 'Tables in public schema', exact: true }).getByRole('treeitem', { name: 'items', exact: true }).click()
+  const cell = page.getByRole('gridcell')
+  await expect(cell).toHaveText('reporting/items')
+  await cell.dblclick()
+  await page.getByRole('textbox', { name: 'Edit value', exact: true }).fill('reporting draft')
+  await page.keyboard.press('Enter')
+  await expect(cell).toHaveText('reporting draft')
+  await page.evaluate(() => (window as any).finishDelete())
+
+  await expect(connections(page).getByRole('treeitem', { name: 'Development', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: 'items, unsaved changes', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(cell).toHaveText('reporting draft')
+  expect((await state(page)).saves).toEqual([])
+})
+
+test('Escape dismisses a native delete confirmation before closing the mobile drawer', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 })
+  await page.getByRole('button', { name: 'Open navigation' }).click()
+  const deleteButton = connections(page).getByRole('button', { name: 'Delete Development', exact: true })
+  await deleteButton.click()
+  const confirm = page.getByRole('alertdialog', { name: 'Delete “Development”?' })
+  await expect(confirm).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
+  await expect(deleteButton).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(deleteButton).toBeHidden()
+})
+
+test('running SQL refreshes only the connection and database that ran it', async ({ page }) => {
+  const tracked = postgresFixture.replace('export async function ListTables(id) {', 'window.catalogReads = []; export async function ListTables(id) { window.catalogReads.push(id);') + `
+export async function ExecuteSQLScript() { return { results: [], error: '', rolledBack: false } }
+`
+  await page.route('**/bindings/changeme/internal/database/postgresservice.*', route => route.fulfill({ contentType: 'text/javascript', body: tracked }))
+  await page.reload()
+  await expect(tables(page).getByRole('treeitem', { name: 'items', exact: true })).toBeVisible()
+  await connections(page).getByRole('treeitem', { name: 'Reporting', exact: true }).click()
+  await databases(page, 'Reporting').getByRole('group', { name: 'Tables in public schema', exact: true }).getByRole('treeitem', { name: 'items', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'New SQL script' }).click()
+  await page.getByRole('textbox', { name: 'SQL script' }).fill('SELECT 1;')
+  await page.evaluate(() => { (window as any).catalogReads.length = 0 })
+  await page.getByRole('button', { name: 'Run script', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as any).catalogReads.slice())).toEqual(['reporting'])
+})
+
 test('a late connection open cannot replace a newly created script', async ({ page }) => {
   const delayed = postgresFixture.replace('export async function OpenSavedConnection(id) {', "export async function OpenSavedConnection(id) { if (id === 'reporting') await new Promise(resolve => { window.finishOpen = resolve });")
   await page.route('**/bindings/changeme/internal/database/postgresservice.*', route => route.fulfill({ contentType: 'text/javascript', body: delayed }))

@@ -400,6 +400,12 @@ export default function SqlEditor({ onRunningChange, active, databaseId, databas
     : execution ? [plural(execution.results.length, 'statement') + ' succeeded', execution.results.some((result) => result.columns.length) ? plural(totalRows, 'row') : '', elapsedMs !== null ? formatDuration(elapsedMs) : ''].filter(Boolean).join(' · ')
     : ''
   const runningLabel = `${cancelling ? 'Cancelling' : 'Running'}… ${((now - startedAt) / 1000).toFixed(1)} s`
+  const cancelButton = running && canCancel ? <Button className="compact-toolbar-action sql-cancel-button" type="button" title="Cancel query (Esc)" aria-keyshortcuts="Escape" disabled={cancelling} onClick={() => {
+    if (cancel() && resultsFocused) resultsToggleRef.current?.focus()
+  }}>
+    {cancelling ? <span className="button-spinner" /> : <svg className="ui-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5" fill="currentColor" /></svg>}
+    {cancelling ? 'Cancelling…' : 'Cancel'}
+  </Button> : null
   const errorBanner = (text: string) => <div className="sql-error" ref={errorRef}>
     <div className="sql-error-heading"><svg className="ui-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7" /><path d="M10 6.5v4M10 13.5v.01" /></svg><strong>{failure?.title ?? 'Query failed'}</strong></div>
     {failure?.notes.length ? <p className="sql-error-notes">{failure.notes.join(' ')}</p> : null}
@@ -420,16 +426,19 @@ export default function SqlEditor({ onRunningChange, active, databaseId, databas
       <Button type="button" title={`Run the statement at the cursor (${shortcuts.statement.label})`} aria-keyshortcuts={selected ? undefined : shortcuts.statement.aria} disabled={!databaseId || running || !script.trim()} onClick={() => { const range = currentStatementRange(script, viewRef.current?.state.selection.main.head ?? 0); void run(script.slice(range.from, range.to), range.from) }}>Run statement</Button>
       </ActionGroup>
       {running ? <span className="sql-run-timer" aria-hidden="true">{runningLabel}</span> : null}
-      {running && canCancel
-        ? <Button key="cancel" className="compact-toolbar-action sql-cancel-button" type="button" title="Cancel query (Esc)" aria-keyshortcuts="Escape" disabled={cancelling} onClick={cancel}>{cancelling ? <span className="button-spinner" /> : <svg className="ui-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5" fill="currentColor" /></svg>}{cancelling ? 'Cancelling…' : 'Cancel'}</Button>
-        : <Button key="run" className="compact-toolbar-action" variant="primary" type="button" title={running ? undefined : selected ? `Run selection (${shortcuts.statement.label})` : `Run script (${shortcuts.script.label})`} aria-keyshortcuts={running ? undefined : selected ? shortcuts.statement.aria : shortcuts.script.aria} onClick={() => void run()} disabled={!databaseId || running || !sqlToRun.trim()}>{running ? <span className="button-spinner" /> : <Icon name="play" />}{running ? 'Running…' : selected ? 'Run selection' : 'Run script'}</Button>}
+      {!resultsFocused ? cancelButton ?? <Button className="compact-toolbar-action" variant="primary" type="button" title={running ? undefined : selected ? `Run selection (${shortcuts.statement.label})` : `Run script (${shortcuts.script.label})`} aria-keyshortcuts={running ? undefined : selected ? shortcuts.statement.aria : shortcuts.script.aria} onClick={() => void run()} disabled={!databaseId || running || !sqlToRun.trim()}>{running ? <span className="button-spinner" /> : <Icon name="play" />}{running ? 'Running…' : selected ? 'Run selection' : 'Run script'}</Button> : null}
     </div></div>
     <div ref={editorRef} className="sql-editor" style={{ height: editorHeight ?? undefined }} />
     {formatError ? <div className="notice notice-error" role="alert">Could not format SQL: {formatError}</div> : null}
     <div className="sql-divider" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(100 * (editorHeight ?? editorRef.current?.clientHeight ?? 0) / Math.max(1, workspaceRef.current?.clientHeight ?? 1)))} role="separator" aria-label="Resize script and results" aria-orientation="horizontal" tabIndex={0} onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); resizeOrigin.current = event.clientY - (editorRef.current?.getBoundingClientRect().bottom ?? event.clientY) }} onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeEditor(event.clientY - resizeOrigin.current) }} onKeyDown={(event) => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); const editor = editorRef.current; if (editor) resizeEditor(editor.getBoundingClientRect().bottom + (event.key === 'ArrowUp' ? -20 : 20)) } }} />
     </div>
-    {(() => { const results = <div id={resultsId} style={resultsFocused ? expandedBounds : undefined} className={`sql-results${resultsFocused ? ' is-expanded' : ''}`} role="region" aria-label="Query results" aria-busy={running || undefined} onKeyDown={(event) => { if (event.key === 'Escape' && resultsFocused) { event.preventDefault(); event.stopPropagation(); setResultsFocused(false) } }}>
-      <div className="sql-results-heading">Results <div className="sql-result-actions"><span className={`sql-results-summary${failure || error ? ' is-error' : ''}`} role="status">{summary}</span><Button ref={resultsToggleRef} iconOnly type="button" aria-expanded={resultsFocused} aria-controls={resultsId} aria-label={resultsFocused ? 'Restore editor' : 'Expand results'} title={resultsFocused ? 'Restore editor' : 'Expand results'} onClick={() => setResultsFocused((value) => !value)}><Icon name={resultsFocused ? 'collapse' : 'expand'} /></Button></div></div>
+    {(() => { const results = <div id={resultsId} style={resultsFocused ? expandedBounds : undefined} className={`sql-results${resultsFocused ? ' is-expanded' : ''}`} role="region" aria-label="Query results" aria-busy={running || undefined} onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !resultsFocused || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!cancel()) setResultsFocused(false)
+    }}>
+      <div className="sql-results-heading">Results <div className="sql-result-actions"><span className={`sql-results-summary${failure || error ? ' is-error' : ''}`} role="status">{summary}</span>{resultsFocused ? cancelButton : null}<Button ref={resultsToggleRef} iconOnly type="button" aria-expanded={resultsFocused} aria-controls={resultsId} aria-label={resultsFocused ? 'Restore editor' : 'Expand results'} title={resultsFocused ? 'Restore editor' : 'Expand results'} onClick={() => setResultsFocused((value) => !value)}><Icon name={resultsFocused ? 'collapse' : 'expand'} /></Button></div></div>
       {copyMessage ? <div className="sql-message" role="status">{copyMessage}</div> : null}
       {error ? errorBanner(error) : null}
       {execution?.rolledBack && !execution.error ? <div className="sql-message">An open transaction was rolled back. Include COMMIT to save it.</div> : null}

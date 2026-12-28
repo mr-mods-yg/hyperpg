@@ -67,7 +67,7 @@ func TestExecuteSQLScriptPostgres(t *testing.T) {
 	}
 	// ROLLBACK TO SAVEPOINT has the same command tag as ROLLBACK but keeps the
 	// transaction, so everything since the start of the block is undone.
-	result = run("CREATE TEMP TABLE rb (id int); BEGIN; INSERT INTO rb VALUES (1); SAVEPOINT s; INSERT INTO rb VALUES (2); ROLLBACK TO SAVEPOINT s; SELECT 1/0")
+	result = run("CREATE TEMP TABLE rb (id int); BEGIN; INSERT INTO rb VALUES (1); SAVEPOINT s; INSERT INTO rb VALUES (2); ROLLBACK /* reason /* nested */ */ TO SAVEPOINT s; SELECT 1/0")
 	if result.FailedStatement != 7 || result.RolledBackFrom != 1 || !result.RolledBack {
 		t.Fatalf("rollback to savepoint treated as the end of the transaction: %#v", result)
 	}
@@ -90,6 +90,34 @@ func TestExecuteSQLScriptPostgres(t *testing.T) {
 	result = run("SELECT 3")
 	if result.Error != "" || *result.Results[0].Rows[0][0] != "3" {
 		t.Fatalf("connection unusable after rollback: %#v", result)
+	}
+	pool, err := s.connection(info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(1)
+	if _, err := pool.Exec("CREATE TEMP TABLE browsing_session (id int)"); err != nil {
+		t.Fatal(err)
+	}
+	result = run("SET default_transaction_read_only TO on")
+	if result.Error != "" {
+		t.Fatalf("session setup failed: %#v", result)
+	}
+	var browsingSchema string
+	if err := pool.QueryRow("SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema()").Scan(&browsingSchema); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveTableChanges(info.ID, browsingSchema, "browsing_session", []TableChange{{Kind: "insert", Values: map[string]*string{"id": textValue("1")}}}); err != nil {
+		t.Fatalf("script affected a later grid save: %v", err)
+	}
+	for _, check := range []struct{ script, copyForm string }{
+		{"SELECT 1; COPY (SELECT 'FROM STDIN') TO /* reason */ STDOUT;", "TO STDOUT"},
+		{"SELECT 1; COPY items FROM -- input\n STDIN;", "FROM STDIN"},
+	} {
+		result := run(check.script)
+		if result.FailedStatement != 2 || len(result.Results) != 0 || !strings.Contains(result.Error, check.copyForm) {
+			t.Fatalf("expected an actionable COPY error before execution, got %#v", result)
+		}
 	}
 
 	// waitForSleep waits until the script's pg_sleep is running, so the cancel
@@ -246,6 +274,21 @@ func TestFormatPgError(t *testing.T) {
 	lines := errorLocation(long, 201)
 	if !strings.HasPrefix(lines[0], "LINE 1: ...") || len([]rune(lines[1]))-1 != strings.Index(lines[0], "bad") {
 		t.Fatalf("long lines are not windowed around the caret: %q", lines)
+	}
+}
+
+func TestClientCopyDirection(t *testing.T) {
+	for script, want := range map[string]string{
+		"COPY sample (v) FROM STDIN":                   "FROM STDIN",
+		"COPY (SELECT 'FROM STDIN') TO STDOUT":         "TO STDOUT",
+		"COPY (SELECT 'FROM STDIN') TO '/tmp/out.csv'": "",
+		"COPY sample FROM PROGRAM 'echo STDIN'":        "",
+		"SELECT 'COPY sample TO STDOUT'":               "",
+		"COPY sample TO \"STDOUT\"":                    "",
+	} {
+		if got := clientCopyDirection([]rune(script)); got != want {
+			t.Errorf("%q: got %q; want %q", script, got, want)
+		}
 	}
 }
 

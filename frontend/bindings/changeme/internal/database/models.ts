@@ -214,6 +214,19 @@ export interface TableMetadata {
     "ddl": string;
 }
 
+/**
+ * TablePage includes cursors for moving in either direction when the table's
+ * ordering can use its primary-key index. An empty cursor calls for OFFSET.
+ */
+export interface TablePage {
+    "columns": ColumnInfo[] | null;
+    "rows": (any[] | null)[] | null;
+    "identities": RowIdentity[] | null;
+    "hasMore": boolean;
+    "nextCursor": string[] | null;
+    "previousCursor": string[] | null;
+}
+
 export interface TableQueryOptions {
     "filters": TableFilter[] | null;
     "sort": TableSort[] | null;

@@ -114,6 +114,40 @@ test('closing an unsaved script offers Save, Don’t save and Cancel', async ({ 
   expect(await page.evaluate(() => (window as any).tabsTest.savedFiles.length)).toBe(1)
 })
 
+test('cancelling Close all keeps the table draft and running queries', async ({ page }) => {
+  const delayed = postgresFixture.replace('export async function ExecuteSQLScript() { return { results: [], error: \'\', rolledBack: false }; }', `
+export async function ExecuteSQLScript() {
+  await new Promise(resolve => { state.finishQuery = resolve; });
+  return { results: [], error: '', rolledBack: false };
+}
+export async function CancelSQLScript() {
+  state.cancelCount = (state.cancelCount ?? 0) + 1;
+  state.finishQuery();
+  return true;
+}
+`)
+  await page.route('**/bindings/changeme/internal/database/postgresservice.*', route => route.fulfill({ contentType: 'text/javascript', body: delayed }))
+  await page.reload()
+  await page.getByRole('button', { name: 'New SQL script' }).click()
+  await page.getByRole('textbox', { name: 'SQL script' }).fill('SELECT 1;')
+  await page.getByRole('button', { name: 'Save SQL', exact: true }).click()
+  await expect(tab(page, 'Script 1.sql')).toBeVisible()
+  await page.getByRole('button', { name: 'Run script', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => typeof (window as any).tabsTest.finishQuery)).toBe('function')
+  await openTables(page, ['items'])
+  const cell = page.locator('[data-cell="0:0"]')
+  await cell.dblclick()
+  await page.getByRole('textbox', { name: 'Edit id' }).fill('888')
+  await page.keyboard.press('Enter')
+  await expect(cell).toHaveText('888')
+  await tab(page, 'items, unsaved changes').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Close all', exact: true }).click()
+  await page.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(cell).toHaveText('888')
+  await expect(page.getByRole('button', { name: 'Cancel query and close Script 1.sql' })).toBeVisible()
+  expect(await page.evaluate(() => (window as any).tabsTest.cancelCount ?? 0)).toBe(0)
+})
+
 test('the grid stays mounted and focus stays on the pager while the next page loads', async ({ page }) => {
   await openTables(page, ['items'])
   await expect(page.locator('[data-cell="0:0"]')).toHaveText('1')

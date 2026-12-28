@@ -1,10 +1,14 @@
 package database
 
 import (
+	"archive/zip"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -507,29 +511,14 @@ func readExcelColumns(ctx context.Context, tx *sql.Tx, table ExcelExportTable) (
 }
 
 func excelPrimaryKey(ctx context.Context, tx *sql.Tx, table ExcelExportTable) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT a.attname
-		FROM pg_index i
-		CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
-		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-		WHERE i.indrelid = to_regclass($1) AND i.indisprimary
-		ORDER BY k.ord`, pgx.Identifier{table.Schema, table.Name}.Sanitize())
+	keys, err := readTablePrimaryKey(ctx, tx, pgx.Identifier{table.Schema, table.Name}.Sanitize())
 	if err != nil {
 		return nil, excelDBError(fmt.Sprintf("Could not inspect %s.%s", table.Schema, table.Name), err)
 	}
-	defer rows.Close()
-	order := make([]string, 0)
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, excelDBError(fmt.Sprintf("Could not inspect %s.%s", table.Schema, table.Name), err)
-		}
-		order = append(order, pgx.Identifier{name}.Sanitize())
+	for i, name := range keys {
+		keys[i] = pgx.Identifier{name}.Sanitize()
 	}
-	if err := rows.Err(); err != nil {
-		return nil, excelDBError(fmt.Sprintf("Could not inspect %s.%s", table.Schema, table.Name), err)
-	}
-	return order, nil
+	return keys, nil
 }
 
 const excelTableSavepoint = "hyperpg_export_table"
@@ -908,6 +897,9 @@ func writeExcelSummary(file *excelize.File, styles excelStyles, database string,
 // saveExcelFile writes the workbook beside its destination and renames it into
 // place, so a failure or cancellation never leaves a partial file.
 func saveExcelFile(ctx context.Context, file *excelize.File, path string) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 		if resolved, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil {
 			path = resolved
@@ -934,8 +926,14 @@ func saveExcelFile(ctx context.Context, file *excelize.File, path string) (err e
 	if err = output.Chmod(mode); err != nil {
 		return fmt.Errorf("Could not save %s: %s", filepath.Base(path), excelFileError(err))
 	}
-	if _, err = excelWorkbookWriter(file, output); err != nil {
+	if err = excelWorkbookWriter(ctx, file, output); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("Could not save %s: %s. Check that the disk has free space", filepath.Base(path), excelFileError(err))
+	}
+	if err = ctx.Err(); err != nil {
+		return err
 	}
 	if err = output.Sync(); err != nil {
 		return fmt.Errorf("Could not save %s: %s", filepath.Base(path), excelFileError(err))
@@ -957,8 +955,96 @@ func saveExcelFile(ctx context.Context, file *excelize.File, path string) (err e
 }
 
 // excelWorkbookWriter writes the workbook; tests replace it to simulate failures.
-var excelWorkbookWriter = func(file *excelize.File, output *os.File) (int64, error) {
-	return file.WriteTo(output)
+var excelWorkbookWriter = writeExcelWorkbook
+
+func writeExcelWorkbook(ctx context.Context, file *excelize.File, output *os.File) error {
+	// Use Excelize's ZIP factory to stream to disk instead of filling the
+	// intermediate bytes.Buffer allocated by WriteTo.
+	original := file.ZipWriter
+	defer file.SetZipWriter(original)
+	file.SetZipWriter(func(io.Writer) excelize.ZipWriter {
+		return excelZipWriter{Writer: zip.NewWriter(excelContextWriter{ctx: ctx, out: output}), ctx: ctx}
+	})
+	if _, err := file.WriteTo(io.Discard); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return setExcelZip64Versions(ctx, output)
+}
+
+type excelZipWriter struct {
+	*zip.Writer
+	ctx context.Context
+}
+
+func (z excelZipWriter) Create(name string) (io.Writer, error) {
+	if err := z.ctx.Err(); err != nil {
+		return nil, err
+	}
+	entry, err := z.Writer.Create(name)
+	if err != nil {
+		return nil, err
+	}
+	return excelContextWriter{ctx: z.ctx, out: entry}, nil
+}
+
+type excelContextWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (w excelContextWriter) Write(data []byte) (int, error) {
+	const chunkSize = 64 * 1024
+	written := 0
+	for len(data) > 0 {
+		if err := w.ctx.Err(); err != nil {
+			return written, err
+		}
+		size := min(len(data), chunkSize)
+		n, err := w.out.Write(data[:size])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		if n != size {
+			return written, io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return written, nil
+}
+
+func setExcelZip64Versions(ctx context.Context, output *os.File) error {
+	info, err := output.Stat()
+	if err != nil {
+		return err
+	}
+	archive, err := zip.NewReader(output, info.Size())
+	if err != nil {
+		return err
+	}
+	// Excelize normally patches ZIP64 local headers in its buffer. The
+	// streaming writer uses zip.Create, whose local headers have no extra data.
+	const localHeaderSize, versionOffset, zip64Version = 30, 4, 45
+	for _, entry := range archive.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.UncompressedSize64 < math.MaxUint32 && entry.CompressedSize64 < math.MaxUint32 {
+			continue
+		}
+		offset, err := entry.DataOffset()
+		if err != nil {
+			return err
+		}
+		version := binary.LittleEndian.AppendUint16(nil, zip64Version)
+		if _, err := output.WriteAt(version, offset-int64(localHeaderSize+len(entry.Name))+versionOffset); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func excelFileError(err error) string {

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { durableWorkspace } from './support/workspace'
 
 const fixture = `
 const connection = { id: 'saved', name: 'Test', host: 'localhost', database: 'main', username: 'test', showAllDatabases: false };
@@ -20,13 +21,59 @@ test('restores drafts using the saved connection and database, not a stale handl
   await page.goto('/')
   await page.getByRole('button', { name: 'New SQL script' }).click()
   await page.getByRole('textbox', { name: 'SQL script' }).fill('select 123;')
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('hyperpg-workspace-v1'))).toContain('select 123;')
-  const stored = await page.evaluate(() => localStorage.getItem('hyperpg-workspace-v1'))
+  await expect.poll(() => durableWorkspace(page)).toContain('select 123;')
+  const stored = await durableWorkspace(page)
   expect(stored).not.toContain('new-handle')
   await page.reload()
   await expect(page.getByRole('textbox', { name: 'SQL script' })).toHaveText('select 123;')
   await expect.poll(() => page.evaluate(() => (window as any).workspaceCalls.some((call: string[]) => call[0] === 'saved' && call[1] === 'main'))).toBe(true)
   expect(await page.evaluate(() => (window as any).workspaceCalls.every((call: string[]) => call[0] === 'saved' && call[1] === 'main'))).toBe(true)
+})
+
+test('recovers old drafts and saves new drafts even when local storage rejects writes', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('workspace-seeded')) {
+      localStorage.setItem('hyperpg-workspace-v1', JSON.stringify({
+        activeTabId: 'draft',
+        drafts: { draft: 'SELECT 1;' },
+        tabs: [{ id: 'draft', kind: 'script', connectionId: 'saved', databaseName: 'main', title: 'Restored' }],
+      }))
+      sessionStorage.setItem('workspace-seeded', 'true')
+    }
+    const setItem = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'hyperpg-workspace-v1') throw new DOMException('Quota exhausted', 'QuotaExceededError')
+      return setItem.call(this, key, value)
+    }
+  })
+  await page.goto('/')
+  const editor = page.getByRole('textbox', { name: 'SQL script' })
+  await expect(editor).toHaveText('SELECT 1;')
+  await editor.fill('SELECT 2;')
+  await expect.poll(() => durableWorkspace(page)).toContain('SELECT 2;')
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('hyperpg-workspace-v1'))).toBeNull()
+  await page.reload()
+  await expect(editor).toHaveText('SELECT 2;')
+})
+
+test('workspace write failure is visible and retry saves the latest draft', async ({ page }) => {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === 'workspace' && (window as any).failWorkspaceWrite) throw new DOMException('Quota exhausted', 'QuotaExceededError')
+      return put.call(this, value, key)
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'New SQL script' }).click()
+  await page.evaluate(() => { (window as any).failWorkspaceWrite = true })
+  await page.getByRole('textbox', { name: 'SQL script' }).fill('SELECT 12345;')
+  const error = page.getByRole('alert').filter({ hasText: 'Could not save workspace recovery data' })
+  await expect(error).toBeVisible()
+  await page.evaluate(() => { (window as any).failWorkspaceWrite = false })
+  await error.getByRole('button', { name: 'Try again' }).click()
+  await expect(error).toHaveCount(0)
+  await expect.poll(() => durableWorkspace(page)).toContain('SELECT 12345;')
 })
 
 test('records, searches, opens and deletes query history', async ({ page }) => {
@@ -66,6 +113,49 @@ export async function SaveSQLFile(path,name,content) { window.savedFile = {path,
   await page.getByRole('button', { name: 'Save SQL', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as any).savedFile?.name)).toBe('Weekly report')
   await expect(page.getByRole('tab', { name: /^Weekly report(, unsaved changes)?$/ })).toHaveAttribute('aria-selected','true')
+})
+
+test('queues overlapping Save As requests and writes the newer draft to the chosen path', async ({ page }) => {
+  const delayed = fixture + `
+window.scriptSaves = [];
+export async function SaveSQLFile(path,name,content) {
+  window.scriptSaves.push({path,name,content});
+  if (!path) await new Promise(resolve => {window.finishFirstSave = resolve});
+  return {path:path || '/tmp/queued.sql',name:'queued.sql',content};
+}
+`
+  await page.route('**/bindings/changeme/internal/database/postgresservice.*', route => route.fulfill({ contentType: 'text/javascript', body: delayed }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'New SQL script' }).click()
+  const editor = page.getByRole('textbox', { name: 'SQL script' })
+  const save = page.getByRole('button', { name: 'Save SQL', exact: true })
+  await editor.fill('SELECT 1;')
+  await save.click()
+  await expect.poll(() => page.evaluate(() => typeof (window as any).finishFirstSave)).toBe('function')
+  await editor.fill('SELECT 2;')
+  await save.click()
+  expect(await page.evaluate(() => (window as any).scriptSaves.length)).toBe(1)
+  await page.evaluate(() => (window as any).finishFirstSave())
+  await expect.poll(() => page.evaluate(() => (window as any).scriptSaves.map(({ path, content }: { path: string; content: string }) => [path, content]))).toEqual([
+    ['', 'SELECT 1;'], ['/tmp/queued.sql', 'SELECT 2;'],
+  ])
+  await expect(page.getByRole('tab', { name: 'queued.sql', exact: true })).toBeVisible()
+  await expect(editor).toHaveText('SELECT 2;')
+})
+
+test('opens an orphaned startup draft and reconnects it without losing edits', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('hyperpg-workspace-v1', JSON.stringify({
+    activeTabId: 'orphan',
+    drafts: { orphan: 'SELECT 71;' },
+    tabs: [{ id: 'orphan', kind: 'script', connectionId: 'removed', databaseName: 'missing', title: 'Offline SQL' }],
+  })))
+  await page.goto('/')
+  const editor = page.getByRole('textbox', { name: 'SQL script' })
+  await expect(editor).toHaveText('SELECT 71;')
+  await expect(page.getByRole('button', { name: 'Run script', exact: true })).toBeDisabled()
+  await page.getByRole('combobox', { name: 'Choose a connection for this script' }).selectOption('saved')
+  await expect(page.getByRole('button', { name: 'Run script', exact: true })).toBeEnabled()
+  await expect(editor).toHaveText('SELECT 71;')
 })
 
 const seed = (activeTabId = 'active') => ({ activeTabId, drafts:{active:'SELECT 1;'},tabs:[{id:'active',kind:'script',connectionId:'saved',databaseName:'main',title:'Active'},{id:'slow',kind:'script',connectionId:'saved',databaseName:'slow',title:'Slow'}] })

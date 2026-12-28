@@ -26,6 +26,7 @@ export type {
     TableIndex,
     TableInfo,
     TableMetadata,
+    TablePage,
     TableQueryOptions,
     TableSort
 } from "./models.js";

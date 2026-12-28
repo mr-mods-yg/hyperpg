@@ -4,6 +4,19 @@ All notable changes to HyperPG are documented here. This changelog follows [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- Show table rows before the exact total finishes loading. Use indexed cursors for adjacent pages where available and cancel obsolete reads.
+- Render the visible area of wide grids and stream Excel workbooks to disk with cancellation during finalization.
+- Store workspace drafts in IndexedDB, migrating existing drafts on startup.
+
+### Fixed
+
+- Preserve dates and times in SQL exports and isolate SQL script sessions from table browsing and edits.
+- Keep grid selections tied to records. Delete clears selected cells unless the selection was made using row numbers.
+- Preserve drafts when deleting connections, open orphaned scripts for editing or reassignment, and save overlapping SQL writes in order.
+- Refresh constraints, indexes, and DDL in Structure. Accept empty text filters and let native dialogs handle Escape before the navigation drawer.
+
 ## [1.0.14] - 2026-12-18
 
 ### Added

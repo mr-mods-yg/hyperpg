@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { durableWorkspace } from './support/workspace'
 
 const fixture = `
 const connection = { id: 'test', name: 'Test', database: 'test', host: 'localhost', username: 'test' };
@@ -13,7 +14,14 @@ export async function GetSchemaCompletions() { return [{ schema: 'public', table
 function data(rows, rowCount) { return { columns, rows, rowCount, identities: rows.map((r) => ({ tableOID: '1', ctid: '(0,'+r[0]+')', version: '1' })) } }
 export async function GetTableData() { return data([['1','first'],['2','second']],600) }
 export async function GetFilteredTableData(id,schema,table,limit,offset,options) { window.featureState.queries.push({options,limit,offset}); return data([['599','last']],1) }
-export async function GetTableMetadata() { return { constraints: [{ name:'items_pkey',type:'PRIMARY KEY',definition:'PRIMARY KEY (id)' }], indexes: [{name:'items_name_idx',definition:'CREATE INDEX items_name_idx ON public.items (name)'}], ddl:'CREATE TABLE public.items (id integer PRIMARY KEY, name text);' } }
+export async function GetTableMetadata() {
+  const changed = window.featureState.changedMetadata;
+  const constraint = changed ? 'items_new_pkey' : 'items_pkey';
+  const index = changed ? 'items_new_name_idx' : 'items_name_idx';
+  return { constraints: [{ name:constraint,type:'PRIMARY KEY',definition:'PRIMARY KEY (id)' }],
+    indexes: [{name:index,definition:'CREATE INDEX ' + index + ' ON public.items (name)'}],
+    ddl: changed ? 'CREATE TABLE public.items (id integer PRIMARY KEY, name text NOT NULL);' : 'CREATE TABLE public.items (id integer PRIMARY KEY, name text);' };
+}
 export async function GenerateTableSQL(id,schema,table,kind) { return kind === 'SELECT' ? 'SELECT * FROM public.items LIMIT 100;' : 'CREATE TABLE public.items (id integer);' }
 export async function ChooseExportPath(name) { return '/tmp/'+name }
 export async function WriteExportFile(path,contents) { window.featureState.files.push({path,contents}) }
@@ -26,6 +34,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/')
   await page.getByRole('treeitem', { name: 'items', exact: true }).click()
   await expect(page.locator('[data-cell="0:1"]')).toHaveText('first')
+  await expect.poll(() => durableWorkspace(page)).toContain('"name":"items"')
 })
 test('filters and sorts through the database, retaining options across tabs', async ({ page }) => {
   await page.getByRole('button', { name: 'Filters', exact: true }).click()
@@ -51,6 +60,17 @@ test('exports loaded rows to a file and streams an entire table separately', asy
   await page.getByLabel('Export format').selectOption('json')
   await page.getByRole('button', { name: 'Save file' }).click()
   await expect.poll(() => page.evaluate(() => (window as any).featureState.exports[0])).toMatchObject({id:'test',schema:'public',table:'items',format:'json',options:{filters:[],sort:[]}})
+})
+
+test('refresh in Structure reloads constraints, indexes and DDL', async ({ page }) => {
+  await page.getByRole('tab', { name: 'Structure', exact: true }).click()
+  await expect(page.getByText('items_pkey', { exact: true })).toBeVisible()
+  await page.evaluate(() => { (window as any).featureState.changedMetadata = true })
+  await page.keyboard.press('F5')
+  await expect(page.getByText('items_new_pkey', { exact: true })).toBeVisible()
+  await expect(page.getByText('items_new_name_idx', { exact: true })).toBeVisible()
+  await page.locator('.table-ddl summary').click()
+  await expect(page.locator('.table-ddl pre')).toContainText('name text NOT NULL')
 })
 
 test('nested export keeps busy and error states visible and allows retry', async ({ page }) => {

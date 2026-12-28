@@ -2,17 +2,18 @@ import Button from './ui/Button'
 import ActionGroup, { actionFocusReturnTarget } from './ui/ActionGroup'
 import { acquireInert } from './ui/inert'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { PostgresService, UpdateService } from './services'
 import { createTtlCache } from './cache'
 import DataGrid, { type DataGridHandle } from './DataGrid'
 import type { TableData } from './grid'
-import ConnectionTree, { focusConnectionItem, type ConnectionInfo, type TableInfo } from './ConnectionTree'
+import ConnectionTree, { databaseCatalogKey, focusConnectionItem, type ConnectionInfo, type TableInfo } from './ConnectionTree'
 import Icon, { type IconName } from './Icon'
 const SqlEditor = lazy(() => import('./SqlEditor'))
 import TableQueryControls from './TableQueryControls'
 import TableDetails from './TableDetails'
 import { emptyTableQuery, type TableQueryOptions } from './table-query'
-import { readWorkspace, writeWorkspace, readHistory, writeHistory, type HistoryEntry } from './workspace'
+import { loadWorkspaceStorage, readHistory, writeHistory, type HistoryEntry, type WorkspaceStorage } from './workspace'
 import './workspace.css'
 import './App.css'
 
@@ -63,16 +64,31 @@ function titleFromSql(sql: string): string {
 }
 
 type UpdateInfo = { available: boolean; version: string; releaseUrl: string; installError?: string }
-type CachedTablePage = {
+type TablePageData = {
+  data: TableData
+  exactCount: number | null
+  hasMore: boolean
+  nextCursor: string[]
+  previousCursor: string[]
+}
+type CachedTablePage = TablePageData & {
   queryKey: string
+  countKey: string
   databaseId: string
   schema: string
   table: string
   offset: number
   refreshKey: number
-  data: TableData
   limit: number
   appliedSize: number
+}
+type TableCursor = { key: string; values: string[]; backwards: boolean }
+type CancellableRead<T> = PromiseLike<T> & { cancel?: () => void | PromiseLike<void> }
+type LegacyPage = Awaited<ReturnType<typeof PostgresService.GetTableData>>
+const tableReadService: Partial<Pick<typeof PostgresService, 'GetTablePage' | 'CountTableRows'>> = PostgresService
+
+function cancelRead(read: CancellableRead<unknown> | undefined) {
+  void Promise.resolve(read?.cancel?.()).catch(() => {})
 }
 
 const SIDEBAR_MIN_WIDTH = 190
@@ -102,8 +118,25 @@ function handleRadioGroupKeyDown<T extends string>(
 }
 
 function App() {
+  const [storage, setStorage] = useState<WorkspaceStorage | null>(null)
+  const storageRequest = useRef<Promise<WorkspaceStorage> | null>(null)
+  useEffect(() => {
+    let alive = true
+    storageRequest.current ??= loadWorkspaceStorage()
+    void storageRequest.current.then((workspace) => { if (alive) setStorage(workspace) })
+    return () => { alive = false }
+  }, [])
+  return storage ? <WorkspaceApp storage={storage} /> : <main className="welcome-area"><span role="status">Opening workspace…</span></main>
+}
+
+function WorkspaceApp({ storage }: { storage: WorkspaceStorage }) {
   const [connections, setConnections] = useState<ConnectionInfo[]>([])
-  const [selectedConnectionId, setSelectedConnectionId] = useState('')
+  const [selectedConnectionId, updateSelectedConnectionId] = useState('')
+  const selectedConnectionRef = useRef('')
+  const setSelectedConnectionId = (id: string) => {
+    selectedConnectionRef.current = id
+    updateSelectedConnectionId(id)
+  }
   const [selectedDatabase, setSelectedDatabase] = useState({ name: '', id: '' })
   const connectionSelection = useRef(0)
   const [connectionRevisions, setConnectionRevisions] = useState<Record<string, number>>({})
@@ -111,7 +144,13 @@ function App() {
   const [selectedTable, setSelectedTable] = useState<TableInfo | null>(null)
   const [loadedTableData, setTableData] = useState<TableData | null>(null)
   const tablePage = useRef<CachedTablePage | null>(null)
+  const nextPageRead = useRef<TableCursor | null>(null)
   const [tablePageCache] = useState(() => createTtlCache<CachedTablePage>({ maxEntries: 25 }))
+  const [rowCountCache] = useState(() => createTtlCache<number>())
+  const tableCountRequest = useRef(0)
+  const [tableCount, setTableCount] = useState<{ key: string; count?: number; error?: string } | null>(null)
+  const [countRetry, setCountRetry] = useState(0)
+  const [lastPageRequest, setLastPageRequest] = useState('')
   const gridRef = useRef<DataGridHandle>(null)
   const tableWorkspace = useRef<HTMLDivElement>(null)
   const filterRecovery = useRef(new Map<string, string[]>())
@@ -129,9 +168,17 @@ function App() {
   const [tablesError, setTablesError] = useState('')
   const [tableError, setTableError] = useState('')
   const [savedConnectionsError, setSavedConnectionsError] = useState('')
-  const [openingConnectionId, setOpeningConnectionId] = useState('')
-  const [refreshKey, setRefreshKey] = useState(0)
-  const [scriptRefreshPending, setScriptRefreshPending] = useState(false)
+  const [openingConnectionId, updateOpeningConnectionId] = useState('')
+  const openingConnectionRef = useRef('')
+  const setOpeningConnectionId = useCallback((id: string) => {
+    openingConnectionRef.current = id
+    updateOpeningConnectionId(id)
+  }, [])
+  const [deletingConnections, setDeletingConnections] = useState<ReadonlySet<string>>(() => new Set())
+  const deletingConnectionIds = useRef(new Set<string>())
+  const [globalRefreshKey, setRefreshKey] = useState(0)
+  const [databaseRefreshes, setDatabaseRefreshes] = useState<Record<string, number>>({})
+  const [scriptRefreshPending, setScriptRefreshPending] = useState<ReadonlySet<string>>(() => new Set())
   const [pageSize, setPageSize] = useState(100)
   const [pageOffset, setPageOffset] = useState(0)
   const [connectionError, setConnectionError] = useState('')
@@ -144,12 +191,17 @@ function App() {
   const [showUrl, setShowUrl] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [view, setView] = useState<View>('data')
-  const [showSql, setShowSql] = useState(false)
-  const [initialWorkspace] = useState(() => ({ current: readWorkspace() }))
-  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => initialWorkspace.current.tabs.map((tab) => ({ ...tab, database: { id: '', name: tab.databaseName } })))
+  const initialWorkspace = storage.workspace
+  const initialTab = initialWorkspace.tabs.find((tab) => tab.id === initialWorkspace.activeTabId) ?? initialWorkspace.tabs[0]
+  const [showSql, setShowSql] = useState(initialTab?.kind === 'script')
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => initialWorkspace.tabs.map((tab) => ({ ...tab, database: { id: '', name: tab.databaseName } })))
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
-  const [activeTabId, setActiveTabId] = useState(() => initialWorkspace.current.activeTabId)
+  const [activeTabId, setActiveTabId] = useState(() => initialTab?.id ?? '')
+  const activeTabRef = useRef(activeTabId)
+  activeTabRef.current = activeTabId
+  const connectionsRef = useRef(connections)
+  connectionsRef.current = connections
   const [history, setHistory] = useState<HistoryEntry[]>(readHistory)
   const [showHistory, setShowHistory] = useState(false)
   const dialogOpener = useRef<HTMLElement | null>(null)
@@ -159,6 +211,8 @@ function App() {
   const historySearchInput = useRef<HTMLInputElement>(null)
   const historyDeleteButtons = useRef(new Map<string, HTMLButtonElement>())
   const [workspaceError, setWorkspaceError] = useState('')
+  const [persistenceError, setPersistenceError] = useState(storage.loadError)
+  const [workspaceWriting, setWorkspaceWriting] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   // Tabs waiting for the user to confirm discarding unsaved scripts.
   const [closeRequest, setCloseRequest] = useState<WorkspaceTab[] | null>(null)
@@ -178,17 +232,49 @@ function App() {
   const [clearedHistory, setClearedHistory] = useState<HistoryEntry[] | null>(null)
   const [pendingChangeCount, setPendingChangeCount] = useState(0)
   const [windowCloseRequested, setWindowCloseRequested] = useState(false)
+  const [closingWindow, setClosingWindow] = useState(false)
   const afterDialogFocus = useRef<(() => void) | null>(null)
   const pagerFocus = useRef<HTMLButtonElement | null>(null)
-  const nextScriptId = useRef(Math.max(0, ...initialWorkspace.current.tabs.map((tab) => Number(/^Script (\d+)$/.exec(tab.title)?.[1] ?? 0))))
+  const nextScriptId = useRef(Math.max(0, ...initialWorkspace.tabs.map((tab) => Number(/^Script (\d+)$/.exec(tab.title)?.[1] ?? 0))))
   const tableTabState = useRef<Record<string, { offset: number; size: number; search: string; view: View; query: TableQueryOptions }>>({})
-  const [sqlDrafts, setSqlDrafts] = useState<Record<string, string>>(() => initialWorkspace.current.drafts)
+  const [sqlDrafts, setSqlDrafts] = useState<Record<string, string>>(() => initialWorkspace.drafts)
+  const sqlDraftsRef = useRef(sqlDrafts)
+  sqlDraftsRef.current = sqlDrafts
+  const pendingScriptSave = useRef(Promise.resolve())
+  const storedTabs = useMemo(() => tabs.map(({ id, kind, connectionId, database, table, title, path, savedContent }) => ({
+    id, kind, connectionId, databaseName: database.name, table, title, path, savedContent,
+  })), [tabs])
+  const workspaceSnapshot = useMemo(() => ({ tabs: storedTabs, activeTabId, drafts: sqlDrafts }), [storedTabs, activeTabId, sqlDrafts])
+  const latestWorkspace = useRef(workspaceSnapshot)
+  const storedWorkspace = useRef<WorkspaceStorage['workspace'] | null>(null)
+  const writingWorkspace = useRef<Promise<boolean> | null>(null)
+  const flushWorkspace = useCallback(() => {
+    if (writingWorkspace.current) return writingWorkspace.current
+    if (storedWorkspace.current === latestWorkspace.current) return Promise.resolve(true)
+    setWorkspaceWriting(true)
+    const write = async () => {
+      while (storedWorkspace.current !== latestWorkspace.current) {
+        const snapshot = latestWorkspace.current
+        await storage.write(snapshot)
+        storedWorkspace.current = snapshot
+      }
+      setPersistenceError('')
+      return true
+    }
+    const request = write().catch(() => {
+      setPersistenceError(storage.loadError || 'Could not save workspace recovery data. Save important scripts as files before closing HyperPG.')
+      return false
+    }).finally(() => { writingWorkspace.current = null; setWorkspaceWriting(false) })
+    writingWorkspace.current = request
+    return request
+  }, [storage])
   const [rowSearch, setRowSearch] = useState('')
   const [tableQuery, setTableQuery] = useState<TableQueryOptions>(emptyTableQuery)
   const queryKey = JSON.stringify(tableQuery)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const mobileNavButton = useRef<HTMLButtonElement>(null)
   const mobileSidebar = useRef<HTMLElement>(null)
+  const mainPanel = useRef<HTMLElement>(null)
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
       const savedWidth = Number(localStorage.getItem('hyperpg-sidebar-width'))
@@ -256,14 +342,25 @@ function App() {
   // While another page, sort or filter of the same table loads, the last page stays
   // on screen (read-only) so the grid, pagination and focus survive. A failed load
   // of a different page falls back to the error and filter recovery instead.
-  const tableData = sameTablePage || (sameTable && !tableError) ? loadedTableData : null
   const shownOffset = sameTable && cachedPage ? cachedPage.offset : pageOffset
+  const displayCount = cachedPage?.exactCount ?? (cachedPage?.countKey === tableCount?.key ? tableCount?.count : undefined)
+  const visibleRows = sameTablePage || (sameTable && !tableError) ? loadedTableData : null
+  const tableData = useMemo(() => visibleRows && displayCount !== undefined
+    ? { ...visibleRows, rowCount: Math.max(displayCount, visibleRows.rows.length + shownOffset) }
+    : visibleRows, [visibleRows, displayCount, shownOffset])
+  const rowCountKnown = displayCount !== undefined
+  const refreshKey = globalRefreshKey + (databaseRefreshes[databaseCatalogKey(selectedConnectionId, selectedDatabase.name)] ?? 0)
+  const countKey = JSON.stringify([selectedDatabase.id, selectedTable?.schema, selectedTable?.name, tableQuery.filters, refreshKey])
+  const canCount = sameTable && cachedPage.countKey === countKey && cachedPage.exactCount === null
+  const tableCanPageForward = !!cachedPage && (cachedPage.hasMore || (tableData?.rows.length ?? 0) < cachedPage.data.rows.length)
   const recoveryColumns = filterRecovery.current.get(activeTabId)
   const tableStale = !!sameTablePage && cachedPage.refreshKey !== refreshKey
   const tableBusy = tableLoading || (tableStale && !tableError)
   const pagerBusy = tableBusy || savingChanges
   const modalOpen = showConnectionDialog || showSettingsDialog || !!closeRequest || windowCloseRequested || showHistory || !!renamingScript || !!pendingNavigation
   const isDirtyScript = (tab: WorkspaceTab) => tab.kind === 'script' && (sqlDrafts[tab.id] ?? '') !== (tab.savedContent ?? '')
+  const hasUnprotectedScriptDrafts = () => tabsRef.current.some((tab) => tab.kind === 'script' &&
+    (sqlDraftsRef.current[tab.id] ?? '') !== (tab.savedContent ?? ''))
   const tabHasUnsavedChanges = (tab: WorkspaceTab) => isDirtyScript(tab) || (tab.kind === 'table' && tab.id === activeTabId && hasPendingChanges)
   const connectionLabel = (id: string) => connections.find((connection) => connection.id === id)?.name ?? ''
   // Table tabs that share a name get a subtle connection or database suffix.
@@ -300,9 +397,16 @@ function App() {
         if (cancelled || request !== connectionSelection.current) return
         const items = saved ?? []
         setConnections(items)
-        const restored = initialWorkspace.current.tabs.find((tab) => tab.id === initialWorkspace.current.activeTabId) ?? initialWorkspace.current.tabs[0]
+        const restored = initialTab
         if (restored) {
-          if (!items.some((item) => item.id === restored.connectionId)) { setWorkspaceError('The saved connection for this workspace is unavailable. Your drafts are preserved.'); return }
+          if (restored.kind === 'script') {
+            setSelectedConnectionId(restored.connectionId)
+            setSelectedDatabase({ name: restored.databaseName, id: '' })
+          }
+          if (!items.some((item) => item.id === restored.connectionId)) {
+            if (restored.kind === 'table') setWorkspaceError('The saved connection for this workspace is unavailable.')
+            return
+          }
           setOpeningConnectionId(restored.connectionId)
           const handle = await PostgresService.OpenDatabase(restored.connectionId, restored.databaseName)
           if (cancelled || request !== connectionSelection.current) return
@@ -329,9 +433,16 @@ function App() {
     return () => { cancelled = true }
   }, [])
 
-  useEffect(() => {
-    writeWorkspace({ tabs: tabs.map(({ id, kind, connectionId, database, table, title, path, savedContent }) => ({ id, kind, connectionId, databaseName: database.name, table, title, path, savedContent })), activeTabId, drafts: sqlDrafts })
-  }, [tabs, activeTabId, sqlDrafts])
+  useLayoutEffect(() => {
+    const previous = latestWorkspace.current
+    latestWorkspace.current = workspaceSnapshot
+    if (previous.tabs !== workspaceSnapshot.tabs || previous.activeTabId !== workspaceSnapshot.activeTabId || !storedWorkspace.current) {
+      void flushWorkspace()
+      return
+    }
+    const timer = window.setTimeout(() => { void flushWorkspace() }, 175)
+    return () => window.clearTimeout(timer)
+  }, [workspaceSnapshot, flushWorkspace])
   useEffect(() => { writeHistory(history) }, [history])
 
   useLayoutEffect(() => {
@@ -370,7 +481,7 @@ function App() {
     const controls = () => [...drawer.querySelectorAll<HTMLElement>(
       'button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
     )].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
-    const dialogOpen = () => !!document.querySelector('.modal-backdrop [role="dialog"]')
+    const dialogOpen = () => !!document.querySelector('dialog[open], .modal-backdrop [role="dialog"]')
     const focusFirst = () => controls()[0]?.focus()
     focusFirst()
     const keyDown = (event: KeyboardEvent) => {
@@ -406,6 +517,11 @@ function App() {
       }
     }
   }, [mobileNavOpen])
+
+  useLayoutEffect(() => {
+    if ((!installingUpdate && !closingWindow) || !mainPanel.current || !mobileSidebar.current) return
+    return acquireInert([mainPanel.current, mobileSidebar.current])
+  }, [installingUpdate, closingWindow])
 
   useEffect(() => {
     try {
@@ -491,13 +607,13 @@ function App() {
       else if (renamingScript) setRenamingScript(null)
       else if (showHistory) setShowHistory(false)
       else if (closeRequest) { if (!closeRequestSaving) setCloseRequest(null) }
-      else if (windowCloseRequested) setWindowCloseRequested(false)
+      else if (windowCloseRequested) { if (!closingWindow) setWindowCloseRequested(false) }
       else if (showSettingsDialog) setShowSettingsDialog(false)
       else if (!connecting) setShowConnectionDialog(false)
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [modalOpen, showConnectionDialog, showSettingsDialog, connecting, recordingShortcut, closeRequest, closeRequestSaving, windowCloseRequested, showHistory, renamingScript, pendingNavigation, savingChanges])
+  }, [modalOpen, showConnectionDialog, showSettingsDialog, connecting, recordingShortcut, closeRequest, closeRequestSaving, windowCloseRequested, showHistory, renamingScript, pendingNavigation, savingChanges, closingWindow])
 
   useEffect(() => {
     if (!modalOpen) return
@@ -547,10 +663,10 @@ function App() {
   }, [showConnectionDialog, showSettingsDialog, closeRequest, windowCloseRequested, showHistory, renamingScript, pendingNavigation])
 
   const pageStart = tableData?.rows.length ? shownOffset + 1 : 0
-  const pageEnd = tableData ? Math.min(shownOffset + tableData.rows.length, tableData.rowCount) : 0
+  const pageEnd = tableData?.rows.length ? shownOffset + tableData.rows.length : 0
   // A size change keeps the first visible row, so subsequent pages are based
   // on that position rather than forcing the user back to a page boundary.
-  const lastPageOffset = tableData && tableData.rowCount > 0
+  const lastPageOffset = rowCountKnown && tableData && tableData.rowCount > 0
     ? pageOffset + Math.max(0, Math.floor((tableData.rowCount - 1 - pageOffset) / pageSize)) * pageSize
     : 0
 
@@ -561,12 +677,14 @@ function App() {
       setTableData(null)
       return
     }
+    if (showSql || selectedTable) return
 
     let cancelled = false
     setTablesLoading(true)
     setTables([])
     setTablesError('')
-    PostgresService.ListTables(selectedDatabase.id)
+    const request = PostgresService.ListTables(selectedDatabase.id)
+    request
       .then((result) => {
         if (!cancelled) setTables(result ?? [])
       })
@@ -577,8 +695,8 @@ function App() {
         if (!cancelled) setTablesLoading(false)
       })
 
-    return () => { cancelled = true }
-  }, [selectedDatabase.id, refreshKey])
+    return () => { cancelled = true; cancelRead(request) }
+  }, [selectedDatabase.id, refreshKey, showSql, selectedTable])
 
   useEffect(() => {
     if (!selectedDatabase.id || !selectedTable) {
@@ -588,116 +706,145 @@ function App() {
       return
     }
 
+    const databaseId = selectedDatabase.id
+    const { schema, name: table } = selectedTable
     let cancelled = false
-    const readPage = (limit: number, offset: number) => tableQuery.filters.length || tableQuery.sort.length
-      ? PostgresService.GetFilteredTableData(selectedDatabase.id, selectedTable.schema, selectedTable.name, limit, offset, tableQuery)
-      : PostgresService.GetTableData(selectedDatabase.id, selectedTable.schema, selectedTable.name, limit, offset)
-    const locationKey = tablePageKey(selectedDatabase.id, selectedTable.schema, selectedTable.name, pageOffset, queryKey)
-    // Reopening a tab primes `tablePage` from the cache, so the same page is
-    // reused instead of being read again. Refreshes, filters, sorts and paging
-    // never consult the cache: those are explicit requests for fresh rows.
-    const current = tablePage.current
-    const sameLocation = !!current && current.databaseId === selectedDatabase.id && current.schema === selectedTable.schema &&
-      current.table === selectedTable.name && current.offset === pageOffset && current.queryKey === queryKey
-    const samePage = sameLocation && current.refreshKey === refreshKey
-
-    if (samePage && current && pageSize <= current.limit) {
-      current.appliedSize = pageSize
-      tablePage.current = current
-      setTableData(sliceTablePage(current.data, pageSize))
-      setTableLoading(false)
-    } else if (samePage && current) {
-      // Read the last cached row again to detect a shift in the ordered page
-      // before appending. A concurrent change falls back to a fresh page read.
-      const overlap = current.data.rows.length > 0 ? 1 : 0
-      const extraOffset = pageOffset + current.data.rows.length - overlap
-      const extraLimit = pageSize - current.data.rows.length + overlap
-      tablePage.current = current
-      setTableData(sliceTablePage(current.data, pageSize))
-      setTableLoading(true)
-      const loadMore = async () => {
-        try {
-          const extra = normalizeTableData(await readPage(extraLimit, extraOffset))
-          if (cancelled) return
-          const previousBoundary = current.data.identities[current.data.rows.length - 1]
-          const nextBoundary = extra.identities[0]
-          const boundaryMatches = !overlap || (
-            previousBoundary && nextBoundary &&
-            previousBoundary.tableOID === nextBoundary.tableOID && previousBoundary.ctid === nextBoundary.ctid && previousBoundary.version === nextBoundary.version &&
-            extra.rows.length > 0
-          )
-          const canAppend = boundaryMatches && JSON.stringify(current.data.columns) === JSON.stringify(extra.columns)
-          const data = canAppend
-            ? { ...extra, rows: [...current.data.rows, ...extra.rows.slice(overlap)], identities: [...current.data.identities, ...extra.identities.slice(overlap)] }
-            : normalizeTableData(await readPage(pageSize, pageOffset))
-          if (cancelled) return
-          // Another session may have removed rows so this page is now past
-          // the end: step back to the last valid page (see the main read).
-          if (data.rows.length === 0 && data.rowCount > 0) {
-            const clampedOffset = lastValidPageOffset(data.rowCount, pageSize)
-            if (clampedOffset < pageOffset) { setPageOffset(clampedOffset); return }
-          }
-          if (!canAppend) setTableSelectionVersion((version) => version + 1)
-          current.data = data
-          current.limit = pageSize
-          current.appliedSize = pageSize
-          tablePageCache.set(locationKey, current)
-          setTableData(sliceTablePage(data, pageSize))
-        } catch (error: unknown) {
-          if (!cancelled) {
-            setTableError(errorMessage(error, 'Could not load more rows', true))
-            setPageSize(current.appliedSize)
-          }
-        } finally {
-          if (!cancelled) setTableLoading(false)
+    let request: CancellableRead<unknown> | undefined
+    const awaitRead = async <T,>(pending: CancellableRead<T>): Promise<T> => {
+      request = pending
+      try { return await pending } finally { request = undefined }
+    }
+    const readPage = async (limit: number, offset: number, cursor?: TableCursor): Promise<TablePageData> => {
+      if (tableReadService.GetTablePage && tableReadService.CountTableRows) {
+        const page = await awaitRead(tableReadService.GetTablePage(databaseId, schema, table, limit, offset, tableQuery, cursor?.values ?? [], cursor?.backwards ?? false))
+        return {
+          data: normalizeTableData(page, offset + (page.rows?.length ?? 0) + Number(page.hasMore)),
+          exactCount: offset === 0 && !page.hasMore ? (page.rows?.length ?? 0) : null,
+          hasMore: page.hasMore,
+          nextCursor: page.nextCursor ?? [],
+          previousCursor: page.previousCursor ?? [],
         }
       }
-      void loadMore()
-    } else {
-      // Keep showing the current page while it refreshes, or fall back to a
-      // recently cached page for this location before clearing.
-      const displayed = tablePage.current
-      const displayedMatches = displayed && displayed.databaseId === selectedDatabase.id && displayed.schema === selectedTable.schema &&
-        displayed.table === selectedTable.name && displayed.offset === pageOffset && displayed.queryKey === queryKey
-      if (!displayedMatches) {
-        if (current) {
-          tablePage.current = current
-          setTableData(sliceTablePage(current.data, Math.min(current.appliedSize, pageSize)))
-        } else {
-          tablePage.current = null
-          setTableData(null)
-        }
-      }
-      setTableLoading(true)
-      setTableError('')
-      readPage(pageSize, pageOffset)
-        .then((result) => {
-          if (!cancelled) {
-            const data = normalizeTableData(result)
-            // Another session may have removed rows so this page is now past
-            // the end: step back to the last valid page instead of showing an
-            // empty grid for a non-empty table. Changing the offset reruns
-            // this effect for the clamped page; the empty page is not cached.
-            if (data.rows.length === 0 && data.rowCount > 0) {
-              const clampedOffset = lastValidPageOffset(data.rowCount, pageSize)
-              if (clampedOffset < pageOffset) { setPageOffset(clampedOffset); return }
-            }
-            const page: CachedTablePage = { queryKey, databaseId: selectedDatabase.id, schema: selectedTable.schema, table: selectedTable.name, offset: pageOffset, refreshKey, data, limit: pageSize, appliedSize: pageSize }
-            tablePageCache.set(locationKey, page)
-            tablePage.current = page
-            setTableData(data)
-          }
-        })
-        .catch((error: unknown) => {
-          if (!cancelled) setTableError(errorMessage(error, 'Could not load this table', true))
-        })
-        .finally(() => {
-          if (!cancelled) setTableLoading(false)
-        })
+      const pending = tableQuery.filters.length || tableQuery.sort.length
+        ? PostgresService.GetFilteredTableData(databaseId, schema, table, limit, offset, tableQuery)
+        : PostgresService.GetTableData(databaseId, schema, table, limit, offset)
+      const legacy = await awaitRead(pending)
+      const data = normalizeTableData(legacy, legacy.rowCount)
+      return { data, exactCount: data.rowCount, hasMore: offset + limit < data.rowCount, nextCursor: [], previousCursor: [] }
     }
 
-    return () => { cancelled = true }
-  }, [selectedDatabase.id, selectedTable?.schema, selectedTable?.name, pageSize, pageOffset, refreshKey, queryKey, tablePageCache])
+    const locationKey = tablePageKey(databaseId, schema, table, pageOffset, queryKey)
+    const cursor = nextPageRead.current?.key === locationKey ? nextPageRead.current : undefined
+    nextPageRead.current = null
+    const current = tablePage.current
+    const samePage = !!current && current.databaseId === databaseId && current.schema === schema && current.table === table &&
+      current.offset === pageOffset && current.queryKey === queryKey && current.refreshKey === refreshKey
+
+    const publishPage = (result: TablePageData) => {
+      const page: CachedTablePage = { ...result, queryKey, countKey, databaseId, schema, table, offset: pageOffset, refreshKey, limit: pageSize, appliedSize: pageSize }
+      tablePageCache.set(locationKey, page)
+      tablePage.current = page
+      setTableData(result.data)
+    }
+
+    const recoverEmptyPage = async (page: TablePageData) => {
+      if (cancelled) return true
+      if (page.data.rows.length || pageOffset === 0) return false
+      let count = page.exactCount
+      if (count === null && tableReadService.CountTableRows) {
+        const countRequest = ++tableCountRequest.current
+        try {
+          count = await awaitRead(tableReadService.CountTableRows(databaseId, schema, table, tableQuery))
+          if (!cancelled && countRequest === tableCountRequest.current) {
+            rowCountCache.set(countKey, count)
+            setTableCount({ key: countKey, count })
+          }
+        } catch {
+          // Return to the first page if a count cannot establish a closer one.
+        }
+      }
+      if (cancelled) return true
+      const clampedOffset = lastValidPageOffset(count ?? 0, pageSize)
+      if (clampedOffset >= pageOffset) return false
+      setPageOffset(clampedOffset)
+      return true
+    }
+
+    const load = async () => {
+      try {
+        if (samePage && current) {
+          if (pageSize <= current.limit) {
+            current.appliedSize = pageSize
+            setTableData(sliceTablePage(current.data, pageSize))
+            return
+          }
+
+          // Re-read the page boundary before appending to detect concurrent shifts.
+          setTableData(sliceTablePage(current.data, pageSize))
+          setTableLoading(true)
+          const overlap = current.data.rows.length ? 1 : 0
+          const extra = await readPage(pageSize - current.data.rows.length + overlap, pageOffset + current.data.rows.length - overlap)
+          if (cancelled) return
+          const previousBoundary = current.data.identities[current.data.rows.length - 1]
+          const nextBoundary = extra.data.identities[0]
+          const boundaryMatches = !overlap || (
+            previousBoundary && nextBoundary &&
+            previousBoundary.tableOID === nextBoundary.tableOID && previousBoundary.ctid === nextBoundary.ctid && previousBoundary.version === nextBoundary.version
+          )
+          const canAppend = boundaryMatches && JSON.stringify(current.data.columns) === JSON.stringify(extra.data.columns)
+          const result = canAppend ? {
+            ...extra,
+            previousCursor: current.previousCursor,
+            data: {
+              ...extra.data,
+              rows: [...current.data.rows, ...extra.data.rows.slice(overlap)],
+              identities: [...current.data.identities, ...extra.data.identities.slice(overlap)],
+            },
+          } : await readPage(pageSize, pageOffset)
+          if (await recoverEmptyPage(result) || cancelled) return
+          if (!canAppend) setTableSelectionVersion((version) => version + 1)
+          publishPage(result)
+          return
+        }
+
+        // Keep a previous page for this table visible and read-only during the load.
+        setTableLoading(true)
+        setTableError('')
+        const result = await readPage(pageSize, pageOffset, cursor)
+        if (await recoverEmptyPage(result) || cancelled) return
+        publishPage(result)
+      } catch (error: unknown) {
+        if (cancelled) return
+        setTableError(errorMessage(error, samePage ? 'Could not load more rows' : 'Could not load this table', true))
+        if (samePage && current) setPageSize(current.appliedSize)
+      } finally {
+        if (!cancelled) setTableLoading(false)
+      }
+    }
+    void load()
+    return () => { cancelled = true; cancelRead(request) }
+  }, [selectedDatabase.id, selectedTable?.schema, selectedTable?.name, pageSize, pageOffset, refreshKey, queryKey, countKey, tablePageCache, rowCountCache])
+
+  useEffect(() => {
+    if (!canCount || view !== 'data' || !selectedTable || !tableReadService.CountTableRows) return
+    const cached = rowCountCache.get(countKey)
+    if (cached !== undefined) {
+      setTableCount({ key: countKey, count: cached })
+      return
+    }
+    let cancelled = false
+    const countRequest = ++tableCountRequest.current
+    setTableCount({ key: countKey })
+    const request = tableReadService.CountTableRows(selectedDatabase.id, selectedTable.schema, selectedTable.name, tableQuery)
+    void Promise.resolve(request).then((count) => {
+      if (cancelled || countRequest !== tableCountRequest.current) return
+      rowCountCache.set(countKey, count)
+      setTableCount({ key: countKey, count })
+    }).catch((error: unknown) => {
+      if (!cancelled && countRequest === tableCountRequest.current) setTableCount({ key: countKey, error: errorMessage(error, 'Could not count table rows', true) })
+    })
+    return () => { cancelled = true; cancelRead(request) }
+  }, [canCount, view, countKey, countRetry, rowCountCache])
 
   const guardNavigation = (action: () => void) => {
     if (savingChanges) return
@@ -707,6 +854,43 @@ function App() {
     }
     else action()
   }
+
+  const stepPage = (backwards: boolean) => {
+    setLastPageRequest('')
+    const offset = backwards ? Math.max(0, shownOffset - pageSize) : shownOffset + pageSize
+    const cursor = backwards ? cachedPage?.previousCursor : cachedPage?.nextCursor
+    if (selectedTable && cachedPage?.limit === pageSize && cursor?.length && (!backwards || shownOffset >= pageSize)) {
+      nextPageRead.current = {
+        key: tablePageKey(selectedDatabase.id, selectedTable.schema, selectedTable.name, offset, queryKey),
+        values: cursor,
+        backwards,
+      }
+    }
+    setPageOffset(offset)
+  }
+
+  const goToLastPage = () => {
+    if (rowCountKnown) setPageOffset(lastPageOffset)
+    else {
+      setLastPageRequest(countKey)
+      if (tableCount?.key === countKey && tableCount.error) {
+        setTableCount({ key: countKey })
+        setCountRetry((retry) => retry + 1)
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!lastPageRequest) return
+    if (lastPageRequest !== countKey || hasPendingChanges || (tableCount?.key === countKey && tableCount.error)) {
+      setLastPageRequest('')
+      return
+    }
+    if (rowCountKnown && !tableBusy) {
+      setLastPageRequest('')
+      setPageOffset(lastPageOffset)
+    }
+  }, [lastPageRequest, countKey, hasPendingChanges, tableCount, rowCountKnown, tableBusy, lastPageOffset])
 
   const applyTableQuery = (query: TableQueryOptions) => guardNavigation(() => {
     if (tableData) filterRecovery.current.set(activeTabId, tableData.columns.map((column) => column.name))
@@ -782,6 +966,11 @@ function App() {
     setUpdateCheckError('')
     setUpdateInstallError('')
     try {
+      await pendingScriptSave.current
+      if (!(await flushWorkspace()) && hasUnprotectedScriptDrafts()) {
+        setInstallingUpdate(false)
+        return
+      }
       await UpdateService.InstallUpdate(updateChannel)
       setUpdateRestarting(true)
     } catch (error) {
@@ -878,9 +1067,8 @@ function App() {
       setSelectedDatabase(db)
       setShowSql(false)
       if (table) openTableTab(connection.id, db, table)
-      else setActiveTabId('')
+      else { setActiveTabId(''); setTableData(null) }
       setSelectedTable(table ?? null)
-      setTableData(null)
       if (!table) { setPageOffset(0); setRowSearch(''); setView('data') }
       setMobileNavOpen(false)
     } catch (error) {
@@ -890,30 +1078,48 @@ function App() {
     }
   }
 
-  const removeConnection = (connection: ConnectionInfo) => guardNavigation(() => { void deleteConnection(connection) })
+  const removeConnection = (connection: ConnectionInfo) => {
+    const remove = () => { void deleteConnection(connection) }
+    if (selectedConnectionRef.current === connection.id) guardNavigation(remove)
+    else remove()
+  }
 
   const deleteConnection = async (connection: ConnectionInfo) => {
+    if (deletingConnectionIds.current.has(connection.id)) return
+    deletingConnectionIds.current.add(connection.id)
+    setDeletingConnections(new Set(deletingConnectionIds.current))
     try {
       await PostgresService.DeleteSavedConnection(connection.id)
     } catch (error) {
       setSavedConnectionsError(errorMessage(error, 'Could not remove this connection', true))
       return
+    } finally {
+      deletingConnectionIds.current.delete(connection.id)
+      setDeletingConnections(new Set(deletingConnectionIds.current))
     }
-    connectionSelection.current++
-    setOpeningConnectionId('')
-    setSavedConnectionsError('')
+    if (openingConnectionRef.current === connection.id) {
+      connectionSelection.current++
+      setOpeningConnectionId('')
+    }
     setTabs((current) => current.map((tab) => tab.connectionId === connection.id ? { ...tab, database: { ...tab.database, id: '' } } : tab))
-    if (selectedConnectionId === connection.id) { setActiveTabId(''); setShowSql(false) }
-    const remaining = connections.filter((item) => item.id !== connection.id)
+    const remaining = connectionsRef.current.filter((item) => item.id !== connection.id && !deletingConnectionIds.current.has(item.id))
+    connectionsRef.current = connectionsRef.current.filter((item) => item.id !== connection.id)
     setConnections((current) => current.filter((item) => item.id !== connection.id))
-    if (selectedConnectionId === connection.id) {
-      setSelectedConnectionId('')
-      setSelectedDatabase({ name: '', id: '' })
-      setSelectedTable(null)
-      setPageOffset(0)
-      setRowSearch('')
-      if (remaining[0]) void openConnection(remaining[0].id)
+    if (selectedConnectionRef.current !== connection.id) return
+
+    const activeTab = tabsRef.current.find((tab) => tab.id === activeTabRef.current)
+    if (activeTab?.kind === 'script' && activeTab.connectionId === connection.id) {
+      setSelectedDatabase({ name: activeTab.database.name, id: '' })
+      return
     }
+    setActiveTabId('')
+    setShowSql(false)
+    setSelectedConnectionId('')
+    setSelectedDatabase({ name: '', id: '' })
+    setSelectedTable(null)
+    setPageOffset(0)
+    setRowSearch('')
+    if (!openingConnectionRef.current && remaining[0]) void openConnection(remaining[0].id)
   }
 
   useLayoutEffect(() => {
@@ -921,9 +1127,13 @@ function App() {
   }, [activeTabId, showSql, selectedTable, pageOffset, pageSize, rowSearch, view, tableQuery])
 
   useEffect(() => {
-    if (!scriptRefreshPending || hasPendingChanges || savingChanges || pendingNavigation) return
-    setScriptRefreshPending(false)
-    setRefreshKey((value) => value + 1)
+    if (!scriptRefreshPending.size || hasPendingChanges || savingChanges || pendingNavigation) return
+    setScriptRefreshPending(new Set())
+    setDatabaseRefreshes((current) => {
+      const next = { ...current }
+      for (const key of scriptRefreshPending) next[key] = (next[key] ?? 0) + 1
+      return next
+    })
   }, [scriptRefreshPending, hasPendingChanges, savingChanges, pendingNavigation])
 
   const activateTab = (tab: WorkspaceTab) => {
@@ -931,7 +1141,13 @@ function App() {
     setOpeningConnectionId('')
     if (activeTabId === tab.id && tab.database.id) return
     if (!tab.database.id) {
-      if (!connections.some((connection) => connection.id === tab.connectionId)) { setWorkspaceError('The saved connection for this workspace is unavailable. Your drafts are preserved.'); return }
+      if (!connectionsRef.current.some((connection) => connection.id === tab.connectionId)) {
+        if (tab.kind === 'script') {
+          setWorkspaceError('')
+          activateResolvedTab(tab)
+        } else setWorkspaceError('The saved connection for this workspace is unavailable.')
+        return
+      }
       const request = ++connectionSelection.current
       setOpeningConnectionId(tab.connectionId)
       void PostgresService.OpenDatabase(tab.connectionId, tab.database.name).then((handle) => {
@@ -940,7 +1156,11 @@ function App() {
         if (!currentTab) return
         const reopened = { ...currentTab, database: { ...currentTab.database, id: handle } }
         setTabs((current) => current.map((item) => item.id === tab.id ? reopened : item)); setWorkspaceError(''); setSavedConnectionsError(''); activateResolvedTab(reopened)
-      }).catch((error: unknown) => { if (request === connectionSelection.current) setWorkspaceError(`${errorMessage(error, 'Could not reopen this database', true)} Your draft is preserved.`) }).finally(() => { if (request === connectionSelection.current) setOpeningConnectionId('') })
+      }).catch((error: unknown) => {
+        if (request !== connectionSelection.current) return
+        if (tab.kind === 'script') activateResolvedTab(tab)
+        setWorkspaceError(errorMessage(error, 'Could not reopen this database', true))
+      }).finally(() => { if (request === connectionSelection.current) setOpeningConnectionId('') })
       return
     }
     activateResolvedTab(tab)
@@ -975,8 +1195,9 @@ function App() {
 
   const openTableTab = (connectionId: string, database: { id: string; name: string }, table: TableInfo) => {
     const existing = tabs.find((tab) => tab.kind === 'table' && tab.connectionId === connectionId && tab.database.name === database.name && tab.table?.schema === table.schema && tab.table.name === table.name)
-    const tab: WorkspaceTab = existing ?? { id: crypto.randomUUID(), kind: 'table', connectionId, database, table, title: table.name }
+    const tab: WorkspaceTab = existing ? { ...existing, database } : { id: crypto.randomUUID(), kind: 'table', connectionId, database, table, title: table.name }
     if (!existing) setTabs((current) => [...current, tab])
+    else if (existing.database.id !== database.id) setTabs((current) => current.map((item) => item.id === tab.id ? tab : item))
     activateTab(tab)
   }
 
@@ -1009,28 +1230,68 @@ function App() {
   }
   // Resolves true once the script is saved; false when saving failed or the file dialog was cancelled.
   const saveScript = async (tab: WorkspaceTab): Promise<boolean> => {
-    const content = sqlDrafts[tab.id] ?? ''
-    try {
-      if (fileService.SaveSQLFile) {
-        const file = await fileService.SaveSQLFile(tab.path ?? '', tab.title, content)
-        if (!file?.path) return false
-        setTabs((current) => current.map((item) => item.id === tab.id ? { ...item, path: file.path, title: tab.path ? item.title : file.name, savedContent: content } : item))
-      } else {
-        const url = URL.createObjectURL(new Blob([content], { type: 'application/sql' })); const link = document.createElement('a'); link.href = url; link.download = tab.title.endsWith('.sql') ? tab.title : `${tab.title}.sql`; link.click(); URL.revokeObjectURL(url)
-        setTabs((current) => current.map((item) => item.id === tab.id ? { ...item, savedContent: content } : item))
+    const content = sqlDraftsRef.current[tab.id] ?? ''
+    // Save As chooses its path inside the native call. One queue also covers
+    // callers that opened the same file in multiple tabs or choose it in Save As.
+    const save = pendingScriptSave.current.then(async () => {
+      const currentTab = tabsRef.current.find((item) => item.id === tab.id)
+      if (!currentTab) return false
+      const path = currentTab.path ?? ''
+      try {
+        if (fileService.SaveSQLFile) {
+          const file = await fileService.SaveSQLFile(path, currentTab.title, content)
+          if (!file?.path) return false
+          // A close or restart waiting for this write also needs the new
+          // saved-content marker in the workspace snapshot before it can exit.
+          flushSync(() => setTabs((current) => current.map((item) => {
+            if (item.id === tab.id) {
+              const title = !path && item.title === currentTab.title ? file.name : item.title
+              return { ...item, path: file.path, title, savedContent: content }
+            }
+            return item.path === file.path ? { ...item, savedContent: content } : item
+          })))
+        } else {
+          const url = URL.createObjectURL(new Blob([content], { type: 'application/sql' }))
+          const link = document.createElement('a')
+          link.href = url
+          link.download = currentTab.title.endsWith('.sql') ? currentTab.title : `${currentTab.title}.sql`
+          link.click()
+          URL.revokeObjectURL(url)
+          flushSync(() => setTabs((current) => current.map((item) => item.id === tab.id ? { ...item, savedContent: content } : item)))
+        }
+        setWorkspaceError('')
+        return true
+      } catch (error) {
+        setWorkspaceError(errorMessage(error, 'Could not save the script', true))
+        return false
       }
-      setWorkspaceError('')
-      return true
-    } catch (error) { setWorkspaceError(errorMessage(error, 'Could not save the script', true)); return false }
+    })
+    pendingScriptSave.current = save.then(() => {})
+    return save
   }
   // An orphaned script (its saved connection was removed) can be moved to another connection.
   const moveScriptToConnection = (tab: WorkspaceTab, connectionId: string) => {
     const connection = connections.find((item) => item.id === connectionId)
     if (!connection) return
-    const moved: WorkspaceTab = { ...tab, connectionId, database: { name: connection.database, id: '' } }
-    setTabs((current) => current.map((item) => item.id === tab.id ? moved : item))
+    void openScriptConnection(tab, connection)
+  }
+  const openScriptConnection = async (tab: WorkspaceTab, connection: ConnectionInfo) => {
+    const request = ++connectionSelection.current
+    setOpeningConnectionId(connection.id)
     setWorkspaceError('')
-    activateTab(moved)
+    try {
+      const handle = await PostgresService.OpenDatabase(connection.id, connection.database)
+      if (request !== connectionSelection.current) return
+      const latest = tabsRef.current.find((item) => item.id === tab.id)
+      if (!latest) return
+      const moved = { ...latest, connectionId: connection.id, database: { name: connection.database, id: handle } }
+      setTabs((current) => current.map((item) => item.id === tab.id ? moved : item))
+      activateResolvedTab(moved)
+    } catch (error) {
+      if (request === connectionSelection.current) setWorkspaceError(errorMessage(error, 'Could not reopen this database', true))
+    } finally {
+      if (request === connectionSelection.current) setOpeningConnectionId('')
+    }
   }
   const renameScript = (tab: WorkspaceTab) => { dialogOpener.current = actionFocusReturnTarget(); setScriptName(tab.title); setRenamingScript(tab) }
   const filteredHistory = history.filter((entry) => `${entry.sql} ${entry.databaseName}`.toLowerCase().includes(historySearch.toLowerCase()))
@@ -1066,9 +1327,7 @@ function App() {
       else { setActiveTabId(''); setShowSql(false); setSelectedTable(null) }
     }
   }
-  const closeTabs = (targets: WorkspaceTab[], confirmed = false) => {
-    if (!targets.length) return
-    if (!confirmed && targets.some(isDirtyScript)) { dialogOpener.current = actionFocusReturnTarget(); setCloseRequest(targets); return }
+  const finishClosingTabs = (targets: WorkspaceTab[]) => {
     // A running script is cancelled first and its tab closes when the query stops.
     const running = targets.filter((tab) => runningScripts.has(tab.id))
     if (running.length) {
@@ -1076,10 +1335,14 @@ function App() {
       setCancelRequests((requests) => ({ ...requests, ...Object.fromEntries(running.map((tab) => [tab.id, (requests[tab.id] ?? 0) + 1])) }))
     }
     const closable = targets.filter((tab) => !runningScripts.has(tab.id)).map((tab) => tab.id)
-    if (!closable.length) return
-    // Pending table edits only belong to the active tab, so only closing it needs the guard.
-    if (closable.includes(activeTabId)) guardNavigation(() => removeTabs(closable))
-    else removeTabs(closable)
+    if (closable.length) removeTabs(closable)
+  }
+  const closeTabs = (targets: WorkspaceTab[], confirmed = false) => {
+    if (!targets.length) return
+    if (!confirmed && targets.some(isDirtyScript)) { dialogOpener.current = actionFocusReturnTarget(); setCloseRequest(targets); return }
+    // Wait for the table's pending edits decision before closing or cancelling any tab.
+    if (targets.some((tab) => tab.id === activeTabId)) guardNavigation(() => finishClosingTabs(targets))
+    else finishClosingTabs(targets)
   }
   const closeTab = (tab: WorkspaceTab, confirmed = false) => closeTabs([tab], confirmed)
   const closeOtherTabs = (tab: WorkspaceTab) => closeTabs(tabs.filter((item) => item.id !== tab.id))
@@ -1202,7 +1465,7 @@ function App() {
       const tabKey = event.ctrlKey && !event.altKey && !event.metaKey && (event.key === 'Tab' || (!event.shiftKey && (event.key === 'PageDown' || event.key === 'PageUp')))
       if (tabKey && tabs.length > 1) {
         event.preventDefault()
-        if (mobileNavOpen || modalOpen || childModalOpen || recordingShortcut) return
+        if (mobileNavOpen || modalOpen || childModalOpen || recordingShortcut || installingUpdate || closingWindow) return
         switchTab(event.key === 'PageUp' || (event.key === 'Tab' && event.shiftKey) ? -1 : 1)
         return
       }
@@ -1210,7 +1473,7 @@ function App() {
       const action = (Object.keys(shortcutLabels) as ShortcutAction[]).find((key) => shortcuts[key] && shortcuts[key] === pressed)
       if (!action) return
       event.preventDefault()
-      if (mobileNavOpen || modalOpen || childModalOpen || event.repeat) return
+      if (mobileNavOpen || modalOpen || childModalOpen || event.repeat || installingUpdate || closingWindow) return
       const activeTab = tabs.find((item) => item.id === activeTabId)
       if (action === 'refresh' && !activeConnection || action === 'closeTab' && !activeTab || action === 'newScript' && !activeConnection || action === 'runScript' && !showSql) return
       if (action === 'refresh') guardNavigation(() => setRefreshKey((value) => value + 1))
@@ -1228,36 +1491,39 @@ function App() {
     return () => window.removeEventListener('keydown', onShortcut, true)
   })
 
-  // Window close (Wails WindowClosing hook): the backend keeps the window open while
-  // table edits are pending and asks the frontend to confirm. Older backends and
-  // test mocks without these bindings skip the guard.
+  // A native close goes through the frontend so pending workspace writes can
+  // finish before the webview and its IndexedDB transactions are torn down.
   const windowGuard = PostgresService as typeof PostgresService & { SetUnsavedChanges?: (unsaved: boolean) => Promise<void>; CloseWindow?: () => Promise<void> }
-  useEffect(() => {
-    if (typeof windowGuard.SetUnsavedChanges !== 'function') return
-    void windowGuard.SetUnsavedChanges(hasPendingChanges).catch(() => {})
-  }, [hasPendingChanges])
+  const closeWindowRequest = useRef<() => void>(() => {})
+  closeWindowRequest.current = () => {
+    if (closingWindow || windowCloseRequested || installingUpdate) return
+    dialogOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (hasPendingChanges) setWindowCloseRequested(true)
+    else void closeWindow()
+  }
   useEffect(() => {
     if (typeof windowGuard.SetUnsavedChanges !== 'function') return
     let off: (() => void) | undefined
     let disposed = false
     void import('@wailsio/runtime').then(({ Events }) => {
       if (disposed) return
-      off = Events.On('hyperpg:close-requested', () => {
-        dialogOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-        setWindowCloseRequested(true)
-      })
+      off = Events.On('hyperpg:close-requested', () => closeWindowRequest.current())
+      void windowGuard.SetUnsavedChanges(true).catch(() => {})
     }).catch(() => {})
     return () => { disposed = true; off?.() }
   }, [])
-  const quitWithoutSaving = () => {
-    setWindowCloseRequested(false)
-    gridRef.current?.discard()
-    void windowGuard.CloseWindow?.().catch((error: unknown) => setWorkspaceError(errorMessage(error, 'Could not close the window', true)))
-  }
-  const saveAndQuit = async () => {
-    if (!(await gridRef.current?.save())) return
-    setWindowCloseRequested(false)
-    void windowGuard.CloseWindow?.().catch((error: unknown) => setWorkspaceError(errorMessage(error, 'Could not close the window', true)))
+  const closeWindow = async (allowRecoveryFailure = false) => {
+    setClosingWindow(true)
+    try {
+      await pendingScriptSave.current
+      if (!(await flushWorkspace()) && hasUnprotectedScriptDrafts() && !allowRecoveryFailure) {
+        setWindowCloseRequested(true)
+        return
+      }
+      await windowGuard.CloseWindow?.()
+    } catch (error) {
+      setWorkspaceError(errorMessage(error, 'Could not close the window', true))
+    } finally { setClosingWindow(false) }
   }
 
   const openTabCounts = useMemo(() => Object.fromEntries(connections.map((connection) => [connection.id, tabs.filter((tab) => tab.connectionId === connection.id).length])), [connections, tabs])
@@ -1266,6 +1532,10 @@ function App() {
   const unsavedSummary = pendingChangeCount && selectedTable
     ? `You have ${pendingChangeCount} unsaved ${pendingChangeCount === 1 ? 'row change' : 'row changes'} in ${selectedTable.schema}.${selectedTable.name}.`
     : 'You have unsaved table changes.'
+  const persistenceNotice = persistenceError ? <div className="notice notice-error compact-notice" role="alert">
+    <span>{persistenceError}</span>
+    {!storage.loadError ? <Button size="sm" type="button" disabled={workspaceWriting} onClick={() => void flushWorkspace()}>Try again</Button> : null}
+  </div> : null
   // The table name lives in the tab and breadcrumb; the toolbar carries the view switcher.
   const tableToolbarStart = selectedTable ? <>
     <h1 className="visually-hidden">{selectedTable.schema}.{selectedTable.name}</h1>
@@ -1325,8 +1595,8 @@ function App() {
         ) : (
           <ConnectionTree
             connections={connections} selectedConnectionId={selectedConnectionId}
-            selectedDatabase={selectedDatabase.name} selectedTable={selectedTable}
-            openingConnectionId={openingConnectionId} refreshKey={refreshKey} revisions={connectionRevisions}
+            selectedDatabase={selectedDatabase.name} selectedDatabaseId={selectedDatabase.id} selectedTable={selectedTable}
+            openingConnectionId={openingConnectionId} refreshKey={globalRefreshKey} revisions={connectionRevisions} databaseRefreshes={databaseRefreshes}
             onSelectConnection={selectConnection} onSelectDatabase={selectDatabase}
             onEdit={editConnection} onDelete={removeConnection} openTabCounts={openTabCounts}
           />
@@ -1358,7 +1628,7 @@ function App() {
       />
       {mobileNavOpen ? <button className="mobile-sidebar-scrim" type="button" tabIndex={-1} aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} /> : null}
 
-      <main className="main-panel">
+      <main ref={mainPanel} className="main-panel">
         <header className="topbar">
           <div className="breadcrumbs">
             <button ref={mobileNavButton} className="mobile-nav-button" type="button" onClick={() => setMobileNavOpen((open) => !open)} aria-label="Open navigation" title="Open navigation" aria-expanded={mobileNavOpen}>
@@ -1379,6 +1649,7 @@ function App() {
 
         {activeConnection || tabs.length ? (
           <div className="content-area">
+            {persistenceNotice}
             {savedConnectionsError || workspaceError ? <div className="notice notice-error compact-notice dismissible-notice" role="alert"><span>{savedConnectionsError || workspaceError}</span><Button variant="ghost" iconOnly size="sm" type="button" aria-label="Dismiss message" title="Dismiss" onClick={() => { setSavedConnectionsError(''); setWorkspaceError('') }}><Icon name="close" /></Button></div> : null}
             {tabs.length ? <div className="editor-tab-strip">
               <div ref={tabStrip} className="editor-tab-bar" role="tablist" aria-label="Open workspaces" onKeyDown={handleTableViewKeyDown}>{tabs.map((tab) => {
@@ -1420,7 +1691,7 @@ function App() {
               </div>
               return <div key={tab.id} className="script-tab-panel" id={`workspace-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workspace-tab-${tab.id}`} hidden={activeTabId !== tab.id}>
                 {orphaned ? <div className="notice notice-warning script-orphan-notice" role="status">
-                  <span>This script’s saved connection was removed, so it can’t run until you choose another connection.</span>
+                  <span>This script’s saved connection is unavailable. You can edit or save the script and choose another connection to run it.</span>
                   {connections.length ? <label className="script-orphan-picker"><span>Run on</span><select aria-label="Choose a connection for this script" value="" onChange={(event) => { if (event.target.value) moveScriptToConnection(tab, event.target.value) }}>
                     <option value="" disabled>Choose a connection</option>
                     {connections.map((connection) => <option key={connection.id} value={connection.id}>{connection.name} · {connection.database}</option>)}
@@ -1431,7 +1702,8 @@ function App() {
                   onRunningChange={(running) => setRunningScripts((current) => { const next = new Set(current); if (running) next.add(tab.id); else next.delete(tab.id); return next })}
                   active={activeTabId === tab.id && !mobileNavOpen && !modalOpen}
                   databaseId={tab.database.id} databaseName={tab.database.name} script={sqlDrafts[tab.id] ?? ''}
-                  onScriptChange={(script) => setSqlDrafts((drafts) => ({ ...drafts, [tab.id]: script }))} onExecuted={() => setScriptRefreshPending(true)}
+                  onScriptChange={(script) => setSqlDrafts((drafts) => ({ ...drafts, [tab.id]: script }))}
+                  onExecuted={() => setScriptRefreshPending((current) => new Set([...current, databaseCatalogKey(tab.connectionId, tab.database.name)]))}
                   onHistory={(entry) => setHistory((current) => [{ ...entry, id: crypto.randomUUID(), connectionId: tab.connectionId, databaseName: tab.database.name }, ...current].slice(0, 200))} /></Suspense>
               </div>
             })}
@@ -1475,13 +1747,15 @@ function App() {
                     key={`${selectedDatabase.id}:${selectedTable.schema}:${selectedTable.name}`}
                     toolbarStart={tableToolbarStart} toolbarEnd={tableRefreshButton}
                     queryControls={<TableQueryControls key={`${activeTabId}:${queryKey}`} columns={tableData.columns.map((column) => column.name)} value={tableQuery} disabled={tableBusy || savingChanges} onApply={applyTableQuery} />}
-                    ref={gridRef} data={tableData} connectionID={selectedDatabase.id} schema={selectedTable.schema} table={selectedTable.name}
+                    ref={gridRef} data={tableData} rowCountKnown={rowCountKnown} connectionID={selectedDatabase.id} schema={selectedTable.schema} table={selectedTable.name}
                     queryOptions={tableQuery} onSortChange={(sort) => guardNavigation(() => { setTableQuery({ ...tableQuery, sort }); setPageOffset(0) })}
-                    pageOffset={shownOffset} loading={tableBusy} loadingLabel={tableStale ? 'Refreshing rows' : 'Loading rows'} readOnly={tableStale || !sameTablePage} selectionVersion={tableSelectionVersion} search={rowSearch} onSearchChange={setRowSearch} onDirtyChange={handleDirtyChange} onPendingCountChange={setPendingChangeCount} onSavingChange={setSavingChanges}
+                    pageOffset={shownOffset} loading={tableBusy} loadingLabel={tableStale ? 'Refreshing rows' : 'Loading rows'} readOnly={tableStale || !sameTablePage || deletingConnections.has(selectedConnectionId)} selectionVersion={tableSelectionVersion} search={rowSearch} onSearchChange={setRowSearch} onDirtyChange={handleDirtyChange} onPendingCountChange={setPendingChangeCount} onSavingChange={setSavingChanges}
                     onSaved={(rowCountDelta) => {
                       // The grid keeps its "Saved N changes" notice and focus while the page refreshes.
-                      const remainingCount = Math.max(0, tableData.rowCount + rowCountDelta)
-                      setPageOffset((offset) => Math.min(offset, Math.max(0, Math.ceil(remainingCount / pageSize) - 1) * pageSize))
+                      if (rowCountKnown) {
+                        const remainingCount = Math.max(0, tableData.rowCount + rowCountDelta)
+                        setPageOffset((offset) => Math.min(offset, lastValidPageOffset(remainingCount, pageSize)))
+                      }
                       setRefreshKey((value) => value + 1)
                     }}
                     footer={<div className="grid-pagination">
@@ -1489,13 +1763,15 @@ function App() {
                       <label className="page-size-control"><span>Rows per page</span><select aria-label="Rows per page" value={pageSize} disabled={savingChanges || tableStale} onChange={(event) => { const size = Number(event.target.value); guardNavigation(() => { setTableError(''); setPageSize(size) }) }}>
                         {[25, 50, 100, 250, 500].map((size) => <option key={size} value={size}>{size}</option>)}
                       </select></label>
-                      <span className="pagination-range">{pageStart.toLocaleString()}–{pageEnd.toLocaleString()} of {tableData.rowCount.toLocaleString()} rows</span>
+                      <span className="pagination-range" title={tableCount?.key === countKey ? tableCount.error : undefined}>
+                        {pageStart.toLocaleString()}–{pageEnd.toLocaleString()}{rowCountKnown ? ` of ${tableData.rowCount.toLocaleString()} rows` : ' rows'}
+                      </span>
                       {tableMetrics}
                       <div className="pagination-actions">
-                        {pagerButton('First page', 'chevrons-left', 'First', shownOffset === 0, () => setPageOffset(0))}
-                        {pagerButton('Previous page', 'chevron-left', 'Previous', shownOffset === 0, () => setPageOffset((offset) => Math.max(0, offset - pageSize)))}
-                        {pagerButton('Next page', 'chevron-right', 'Next', shownOffset + pageSize >= tableData.rowCount, () => setPageOffset((offset) => offset + pageSize))}
-                        {pagerButton('Last page', 'chevrons-right', 'Last', shownOffset >= lastPageOffset, () => setPageOffset(lastPageOffset))}
+                        {pagerButton('First page', 'chevrons-left', 'First', shownOffset === 0, () => { setLastPageRequest(''); setPageOffset(0) })}
+                        {pagerButton('Previous page', 'chevron-left', 'Previous', shownOffset === 0, () => stepPage(true))}
+                        {pagerButton('Next page', 'chevron-right', 'Next', !tableCanPageForward, () => stepPage(false))}
+                        {pagerButton('Last page', 'chevrons-right', 'Last', rowCountKnown && shownOffset >= lastPageOffset || lastPageRequest === countKey, goToLastPage)}
                       </div>
                     </div>}
                   /> : null}
@@ -1542,7 +1818,7 @@ function App() {
                         </table>
                       </div>
                     ) : null}
-                    <TableDetails key={`${selectedDatabase.id}:${selectedTable.schema}:${selectedTable.name}`} databaseId={selectedDatabase.id} schema={selectedTable.schema} table={selectedTable.name} onScript={(sql, title) => guardNavigation(() => openScriptContent(title, sql))} />
+                    <TableDetails key={`${selectedDatabase.id}:${selectedTable.schema}:${selectedTable.name}`} databaseId={selectedDatabase.id} schema={selectedTable.schema} table={selectedTable.name} refreshKey={refreshKey} onScript={(sql, title) => guardNavigation(() => openScriptContent(title, sql))} />
                     <div className="table-statusbar">{tableActivityStatus}</div>
                   </> : null}
                 </div>
@@ -1553,6 +1829,7 @@ function App() {
         ) : (
           <div className="welcome-area">
             <div className="welcome-content">
+              {persistenceNotice}
               {savedConnectionsError || workspaceError ? <div className="notice notice-error compact-notice dismissible-notice" role="alert"><span>{savedConnectionsError || workspaceError}</span><Button variant="ghost" iconOnly size="sm" type="button" aria-label="Dismiss message" title="Dismiss" onClick={() => { setSavedConnectionsError(''); setWorkspaceError('') }}><Icon name="close" /></Button></div> : null}
               <div className="welcome-art" aria-hidden="true">
                 <div className="art-db"><DatabaseIcon /></div>
@@ -1577,7 +1854,7 @@ function App() {
         <span className="update-alert-mark" aria-hidden="true"><svg viewBox="0 0 18 18" fill="none"><path d="M9 2.2v8.2m0 3.4v.1M4.2 15.3h9.6" /><path d="m5.7 6.4 3.3-3.3 3.3 3.3" /></svg></span>
         <span className="update-alert-copy"><strong>{updateInstallError ? 'Update failed' : 'Update available'}</strong><small>{updateInstallError || `${updateInfo.version} · ${updateChannel === 'stable' ? 'Stable' : 'Nightly'}`}{updateInfo.releaseUrl ? <> · <a className="update-release-link" href={updateInfo.releaseUrl} target="_blank" rel="noreferrer" onClick={(event) => openExternal(event, updateInfo.releaseUrl)}>Release notes</a></> : null}</small></span>
         <Button variant="primary" type="button" onClick={() => guardNavigation(() => { void handleInstallUpdate() })} disabled={installingUpdate || !updateInfo.available}>{installingUpdate ? <><span className="button-spinner" />{updateRestarting ? 'Opening installer…' : 'Updating…'}</> : updateInfo.available ? 'Update now' : 'Update unavailable'}</Button>
-        <Button variant="ghost" iconOnly size="sm" className="update-dismiss" type="button" aria-label="Dismiss update notice" title="Dismiss" onClick={() => setDismissedUpdate(updateInfo.version || 'update-error')}><Icon name="close" /></Button>
+        <Button variant="ghost" iconOnly size="sm" className="update-dismiss" type="button" disabled={installingUpdate} aria-label="Dismiss update notice" title="Dismiss" onClick={() => setDismissedUpdate(updateInfo.version || 'update-error')}><Icon name="close" /></Button>
       </aside> : null}
 
       {renamingScript ? <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRenamingScript(null) }}><section className="connection-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-title"><div className="dialog-heading"><h2 id="rename-title">Rename script</h2></div><form onSubmit={(event) => { event.preventDefault(); const title = scriptName.trim(); if (!title) return; setTabs((current) => current.map((tab) => tab.id === renamingScript.id ? { ...tab, title } : tab)); setRenamingScript(null) }}><label className="field-label" htmlFor="script-name">Script name</label><input id="script-name" className="dialog-input" autoFocus value={scriptName} onChange={(event) => setScriptName(event.target.value)} /><div className="dialog-actions"><Button type="button" size="lg" onClick={() => setRenamingScript(null)}>Cancel</Button><Button type="submit" variant="primary" size="lg" disabled={!scriptName.trim()}>Rename</Button></div></form></section></div> : null}
@@ -1628,11 +1905,15 @@ function App() {
       {windowCloseRequested ? <div className="modal-backdrop" role="presentation">
         <section className="connection-dialog unsaved-dialog" role="dialog" aria-modal="true" aria-labelledby="quit-title">
           <div className="dialog-heading"><h2 id="quit-title">Quit with unsaved changes?</h2></div>
-          <p>{unsavedSummary} They will be lost if you quit without saving.</p>
+          {hasPendingChanges ? <p>{unsavedSummary} They will be lost if you quit without saving.</p> : null}
+          {persistenceError ? <p>{persistenceError}</p> : null}
           <div className="dialog-actions">
-            <Button type="button" size="lg" autoFocus disabled={savingChanges} onClick={() => setWindowCloseRequested(false)}>Keep editing</Button>
-            <Button type="button" size="lg" disabled={savingChanges} onClick={quitWithoutSaving}>Quit without saving</Button>
-            <Button type="button" variant="primary" size="lg" disabled={savingChanges || !hasPendingChanges} onClick={() => void saveAndQuit()}>{savingChanges ? 'Saving…' : 'Save and quit'}</Button>
+            <Button type="button" size="lg" autoFocus disabled={savingChanges || closingWindow} onClick={() => setWindowCloseRequested(false)}>Keep editing</Button>
+            <Button type="button" size="lg" disabled={savingChanges || closingWindow} onClick={() => { gridRef.current?.discard(); void closeWindow(!!persistenceError) }}>Quit without saving</Button>
+            <Button type="button" variant="primary" size="lg" disabled={savingChanges || closingWindow} onClick={() => void (async () => {
+              if (hasPendingChanges && !(await gridRef.current?.save())) return
+              await closeWindow()
+            })()}>{savingChanges || closingWindow ? 'Saving…' : 'Save and quit'}</Button>
           </div>
         </section>
       </div> : null}
@@ -1742,11 +2023,11 @@ function DatabaseIcon() {
   return <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><ellipse cx="10" cy="4.5" rx="6.5" ry="2.5" /><path d="M3.5 4.5v5c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5v-5M3.5 9.5v5c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5v-5" /><path d="M3.5 9.5C3.5 10.9 6.4 12 10 12s6.5-1.1 6.5-2.5" /></svg>
 }
 
-function normalizeTableData(result: Awaited<ReturnType<typeof PostgresService.GetTableData>>): TableData {
+function normalizeTableData(result: Pick<LegacyPage, 'columns' | 'rows' | 'identities'>, rowCount: number): TableData {
   return {
     columns: result.columns ?? [],
     rows: (result.rows ?? []).map((row) => row ?? []),
-    rowCount: result.rowCount ?? 0,
+    rowCount: rowCount ?? 0,
     identities: result.identities ?? [],
   }
 }

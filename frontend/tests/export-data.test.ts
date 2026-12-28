@@ -12,3 +12,7 @@ test('SQL escapes qualified names, backslashes, quotes, NULL, and DEFAULT', () =
   assert.equal(exportData(['a"b', 'nil', 'default'], [["a\\b'c", null, undefined]], 'sql', { schema: 'a"s', name: 'table' }), 'INSERT INTO "a""s"."table" ("a""b", "nil", "default") OVERRIDING SYSTEM VALUE VALUES (E\'a\\\\b\'\'c\', NULL, DEFAULT);\n')
   assert.throws(() => exportData(['a'], [['b']], 'sql'), /table is required/)
 })
+
+test('SQL exports default rows when every column is generated', () => {
+  assert.equal(exportData([], [[], []], 'sql', { schema: 'public', name: 'generated' }), 'INSERT INTO "public"."generated" DEFAULT VALUES;\n'.repeat(2))
+})

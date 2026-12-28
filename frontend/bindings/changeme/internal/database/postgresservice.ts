@@ -57,6 +57,14 @@ export function Connect(databaseURL: string, displayName: string, showAllDatabas
 }
 
 /**
+ * CountTableRows is independent of a page load. It counts the current filter
+ * results exactly when the desktop client needs a total or last-page offset.
+ */
+export function CountTableRows(connectionID: string, schema: string, table: string, options: $models.TableQueryOptions): $CancellablePromise<number> {
+    return $Call.ByID(4148857175, connectionID, schema, table, options);
+}
+
+/**
  * DeleteSavedConnection removes a saved record and closes its live connection.
  */
 export function DeleteSavedConnection(connectionID: string): $CancellablePromise<void> {
@@ -100,6 +108,9 @@ export function GetExcelExportProgress(exportID: string): $CancellablePromise<$m
     return $Call.ByID(1728574789, exportID);
 }
 
+/**
+ * GetFilteredTableData retains the exact-total API for existing clients.
+ */
 export function GetFilteredTableData(connectionID: string, schema: string, table: string, limit: number, offset: number, options: $models.TableQueryOptions): $CancellablePromise<$models.TableData> {
     return $Call.ByID(2707854486, connectionID, schema, table, limit, offset, options);
 }
@@ -109,14 +120,22 @@ export function GetSchemaCompletions(connectionID: string): $CancellablePromise<
 }
 
 /**
- * GetTableData returns column names and a page of rows from a user table.
+ * GetTableData retains the exact-total API for existing clients.
  */
-export function GetTableData(connectionID: string, schema: string, tableName: string, limit: number, offset: number): $CancellablePromise<$models.TableData> {
-    return $Call.ByID(2647651603, connectionID, schema, tableName, limit, offset);
+export function GetTableData(connectionID: string, schema: string, table: string, limit: number, offset: number): $CancellablePromise<$models.TableData> {
+    return $Call.ByID(2647651603, connectionID, schema, table, limit, offset);
 }
 
 export function GetTableMetadata(connectionID: string, schema: string, table: string): $CancellablePromise<$models.TableMetadata> {
     return $Call.ByID(744805494, connectionID, schema, table);
+}
+
+/**
+ * GetTablePage loads one extra row to detect a following page without counting
+ * all matches. Adjacent pages can use a primary-key cursor on supported sorts.
+ */
+export function GetTablePage(connectionID: string, schema: string, table: string, limit: number, offset: number, options: $models.TableQueryOptions, cursor: string[] | null, backwards: boolean): $CancellablePromise<$models.TablePage> {
+    return $Call.ByID(1545980288, connectionID, schema, table, limit, offset, options, cursor, backwards);
 }
 
 /**

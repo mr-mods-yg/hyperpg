@@ -78,10 +78,13 @@ export function draftValue(row: DraftRow, column: ColumnInfo, index: number, edi
 }
 
 export function editValue(edits: RowEdits, row: DraftRow, column: ColumnInfo, index: number, value: CellInput | undefined): RowEdits {
-  let values = { ...edits[row.id] }
   const unchanged = !row.added && (row.original[index] == null ? value === null : value !== null && value !== undefined && valueText(row.original[index]) === value)
-  if (value === undefined || unchanged) delete values[column.name]
-  else values = { ...values, [column.name]: value }
+  const previous = edits[row.id]
+  const present = Object.prototype.hasOwnProperty.call(previous ?? {}, column.name)
+  const remove = value === undefined || unchanged
+  if (remove ? !present : present && previous[column.name] === value) return edits
+  const values = remove ? { ...previous } : { ...previous, [column.name]: value }
+  if (remove) delete values[column.name]
   const next = { ...edits }
   if (Object.keys(values).length) next[row.id] = values
   else delete next[row.id]

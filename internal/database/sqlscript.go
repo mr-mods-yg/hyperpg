@@ -2,15 +2,15 @@ package database
 
 import (
 	"context"
-	"database/sql/driver"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -190,6 +190,17 @@ func (s *PostgresService) ExecuteSQLScript(connectionID, script, executionID str
 	if err != nil {
 		return ScriptExecution{}, err
 	}
+	spans := splitStatements(script)
+	output := ScriptExecution{Results: []ScriptResult{}, StatementCount: len(spans)}
+	source := []rune(script)
+	for index, span := range spans {
+		if direction := clientCopyDirection(source[span.start:span.end]); direction != "" {
+			output.Error = "COPY " + direction + " requires a client file or data stream. Use psql for this command, or use HyperPG's table export for CSV output."
+			output.FailedStatement = index + 1
+			output.ErrorPosition = span.start + 1
+			return output, nil
+		}
+	}
 	runCtx, cancelRun := context.WithTimeout(context.Background(), scriptTimeout)
 	defer cancelRun()
 	run, err := s.scripts.start(executionID, cancelRun)
@@ -207,9 +218,7 @@ func (s *PostgresService) ExecuteSQLScript(connectionID, script, executionID str
 		}
 	}()
 
-	spans := splitStatements(script)
-	output := ScriptExecution{Results: []ScriptResult{}, StatementCount: len(spans)}
-	conn, err := db.Conn(runCtx)
+	conn, err := openScriptSession(runCtx, db)
 	if err != nil {
 		if finish() {
 			output.Cancelled, output.Error = true, cancelledMessage
@@ -217,94 +226,93 @@ func (s *PostgresService) ExecuteSQLScript(connectionID, script, executionID str
 		}
 		return ScriptExecution{}, fmt.Errorf("Could not open a database connection: %w", err)
 	}
-	defer conn.Close()
-	cancelled := false
-	err = conn.Raw(func(raw any) error {
-		pg, ok := raw.(*stdlib.Conn)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = conn.Close(ctx)
+	}()
+	wire := conn.PgConn()
+	s.scripts.attach(run, wire)
+	var commands []string
+	reader := wire.Exec(runCtx, script)
+	started := time.Now()
+	for reader.NextResult() {
+		rr := reader.ResultReader()
+		result := ScriptResult{Columns: []string{}, Rows: [][]*string{}}
+		for _, col := range rr.FieldDescriptions() {
+			result.Columns = append(result.Columns, col.Name)
+		}
+		for rr.NextRow() {
+			if len(result.Rows) >= scriptResultRowLimit {
+				result.Truncated = true
+				continue
+			}
+			row := make([]*string, len(rr.Values()))
+			for i, value := range rr.Values() {
+				if value != nil {
+					text := string(value)
+					row[i] = &text
+				}
+			}
+			result.Rows = append(result.Rows, row)
+		}
+		tag, resultErr := rr.Close()
+		if resultErr == nil {
+			result.Command = tag.String()
+			result.DurationMs = math.Round(float64(time.Since(started).Microseconds())/100) / 10
+			started = time.Now()
+			output.Results = append(output.Results, result)
+			command := strings.ToUpper(tag.String())
+			// ROLLBACK TO SAVEPOINT reports the same tag as ROLLBACK but keeps
+			// the transaction open.
+			if command == "ROLLBACK" && len(commands) < len(spans) {
+				span := spans[len(commands)]
+				if isRollbackToSavepoint(string(source[span.start:span.end])) {
+					command = "ROLLBACK TO SAVEPOINT"
+				}
+			}
+			commands = append(commands, command)
+		}
+	}
+	execErr := reader.Close()
+	cancelled := finish()
+	if execErr != nil || cancelled {
+		if execErr == nil {
+			execErr = context.Canceled
+		}
+		describeScriptError(&output, execErr, script, spans, commands, cancelled)
+		if !cancelled && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			output.Error = fmt.Sprintf("Query timed out after %d minutes", int(scriptTimeout.Minutes()))
+		}
+	}
+	// Any unfinished explicit transaction is rolled back by PostgreSQL when
+	// this dedicated session closes, including a failed transaction.
+	output.RolledBack = wire.TxStatus() != 'I'
+	return output, nil
+}
+
+// The pool selects the actual database and preserves the saved connection
+// options. Take a copy of that configuration without using the pooled session
+// for SQL, then use a dedicated connection for the full script.
+func openScriptSession(ctx context.Context, db *sql.DB) (*pgx.Conn, error) {
+	pooled, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var config *pgx.ConnConfig
+	err = pooled.Raw(func(raw any) error {
+		conn, ok := raw.(*stdlib.Conn)
 		if !ok {
 			return fmt.Errorf("Unexpected database driver")
 		}
-		wire := pg.Conn().PgConn()
-		s.scripts.attach(run, wire)
-		var commands []string
-		reader := wire.Exec(runCtx, script)
-		started := time.Now()
-		for reader.NextResult() {
-			rr := reader.ResultReader()
-			result := ScriptResult{Columns: []string{}, Rows: [][]*string{}}
-			for _, col := range rr.FieldDescriptions() {
-				result.Columns = append(result.Columns, col.Name)
-			}
-			for rr.NextRow() {
-				if len(result.Rows) >= scriptResultRowLimit {
-					result.Truncated = true
-					continue
-				}
-				row := make([]*string, len(rr.Values()))
-				for i, value := range rr.Values() {
-					if value != nil {
-						text := string(value)
-						row[i] = &text
-					}
-				}
-				result.Rows = append(result.Rows, row)
-			}
-			tag, resultErr := rr.Close()
-			if resultErr == nil {
-				result.Command = tag.String()
-				result.DurationMs = math.Round(float64(time.Since(started).Microseconds())/100) / 10
-				started = time.Now()
-				output.Results = append(output.Results, result)
-				command := strings.ToUpper(tag.String())
-				// ROLLBACK TO SAVEPOINT reports the same tag as ROLLBACK but keeps
-				// the transaction open.
-				if command == "ROLLBACK" && len(commands) < len(spans) && isRollbackToSavepoint(statementText(script, spans[len(commands)])) {
-					command = "ROLLBACK TO SAVEPOINT"
-				}
-				commands = append(commands, command)
-			}
-		}
-		execErr := reader.Close()
-		cancelled = finish()
-		if execErr != nil {
-			describeScriptError(&output, execErr, script, spans, commands, cancelled)
-			if !cancelled && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-				output.Error = fmt.Sprintf("Query timed out after %d minutes", int(scriptTimeout.Minutes()))
-			}
-		}
-		// An unfinished explicit transaction must not leak into the shared pool.
-		if wire.TxStatus() != 'I' && !wire.IsClosed() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if _, err := wire.Exec(ctx, "ROLLBACK").ReadAll(); err != nil {
-				return driver.ErrBadConn
-			}
-			output.RolledBack = true
-		}
-		// A late cancel request could still reach this session, so a cancelled
-		// connection is never reused.
-		if wire.IsClosed() || cancelled {
-			return driver.ErrBadConn
-		}
+		config = conn.Conn().Config()
 		return nil
 	})
+	_ = pooled.Close()
 	if err != nil {
-		if cancelled {
-			// Closing the session also makes PostgreSQL roll back its transaction.
-			if output.FailedStatement == 0 {
-				describeScriptError(&output, context.Canceled, script, spans, nil, true)
-			}
-			return output, nil
-		}
-		if output.Error != "" {
-			// The script failed and took its session with it (a timeout, a
-			// terminated backend, a lost network): report the script's own error
-			// rather than the generic "bad connection" that discarded the session.
-			return output, nil
-		}
-		return output, fmt.Errorf("Could not execute script: %w", err)
+		return nil, err
 	}
-	return output, nil
+	return pgx.ConnectConfig(ctx, config)
 }
 
 // describeScriptError records which statement failed, where, and what the
@@ -363,18 +371,47 @@ func rolledBackFrom(commands []string, failed int) int {
 	return from
 }
 
-var rollbackToSavepoint = regexp.MustCompile(`(?i)^ROLLBACK(\s+(WORK|TRANSACTION))?\s+TO\b`)
-
 func isRollbackToSavepoint(statement string) bool {
-	return rollbackToSavepoint.MatchString(statement)
+	source := []rune(statement)
+	first, at := nextSQLToken(source, 0)
+	if first != "ROLLBACK" {
+		return false
+	}
+	second, at := nextSQLToken(source, at)
+	if second == "WORK" || second == "TRANSACTION" {
+		second, _ = nextSQLToken(source, at)
+	}
+	return second == "TO"
 }
 
-func statementText(script string, span statementSpan) string {
-	src := []rune(script)
-	if span.start < 0 || span.end > len(src) || span.start > span.end {
+// The simple-query result reader has neither a way to supply COPY input nor
+// access to its CopyData frames. Reject just the client-stream forms up front
+// so a mixed script cannot run some statements or wait indefinitely for data.
+func clientCopyDirection(statement []rune) string {
+	first, at := nextSQLToken(statement, 0)
+	if first != "COPY" {
 		return ""
 	}
-	return string(src[span.start:span.end])
+	depth := 0
+	for at < len(statement) {
+		token, next := nextSQLToken(statement, at)
+		at = next
+		switch token {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		case "FROM", "TO":
+			if depth == 0 {
+				endpoint, _ := nextSQLToken(statement, at)
+				if token == "FROM" && endpoint == "STDIN" || token == "TO" && endpoint == "STDOUT" {
+					return token + " " + endpoint
+				}
+				return ""
+			}
+		}
+	}
+	return ""
 }
 
 func formatPgError(pgErr *pgconn.PgError, script string) string {

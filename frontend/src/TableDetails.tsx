@@ -17,7 +17,7 @@ async function writeClipboard(text: string) {
   }
 }
 
-export default function TableDetails({ databaseId, schema, table, onScript }: { databaseId: string; schema: string; table: string; onScript: (sql: string, title: string) => void }) {
+export default function TableDetails({ databaseId, schema, table, refreshKey, onScript }: { databaseId: string; schema: string; table: string; refreshKey: number; onScript: (sql: string, title: string) => void }) {
   const [metadata, setMetadata] = useState<Metadata | null>(null)
   const [error, setError] = useState('')
   const [generating, setGenerating] = useState(false)
@@ -31,7 +31,7 @@ export default function TableDetails({ databaseId, schema, table, onScript }: { 
     setMetadata(null); setError('')
     Promise.resolve().then(() => PostgresService.GetTableMetadata(databaseId, schema, table)).then((result) => { if (!cancelled) setMetadata({ ...result, constraints: result.constraints ?? [], indexes: result.indexes ?? [] }) }).catch((cause) => { if (!cancelled) setError(String(cause)) })
     return () => { cancelled = true }
-  }, [databaseId, schema, table])
+  }, [databaseId, schema, table, refreshKey])
   useEffect(() => {
     if (copyState === 'idle') return
     const timer = window.setTimeout(() => setCopyState('idle'), 2500)

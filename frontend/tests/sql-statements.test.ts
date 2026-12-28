@@ -40,6 +40,13 @@ test('finds the statement at the cursor', () => {
   assert.equal(currentStatement(sql, 12), 'select 2;')
   assert.equal(currentStatement(sql, sql.length), 'select 2;')
 })
+test('keeps SQL routine bodies together through inner statements and CASE expressions', () => {
+  const routine = 'CREATE OR REPLACE FUNCTION example(n int) RETURNS int LANGUAGE SQL BEGIN /* body */ ATOMIC SELECT CASE WHEN n > 0 THEN n ELSE 0 END AS end; SELECT n + 1; END;'
+  const sql = `${routine}\nBEGIN; SELECT 2; COMMIT;`
+  assert.equal(currentStatement(sql, sql.indexOf('n + 1')), routine)
+  assert.deepEqual(statementRanges(sql).map(({ from, to }) => sql.slice(from, to)), [routine, 'BEGIN;', 'SELECT 2;', 'COMMIT;'])
+  assert.equal(statementRanges('SELECT begin atomic; SELECT 2;').length, 2)
+})
 test('ignores semicolons in literals, identifiers, comments and dollar quotes', () => {
   for (const expression of ["'a;b'", '"a;b"', '"a;""b"', '$tag$a;b$tag$', '$é$a;b$é$', "E'a\\';b'", "e'it\\'s;'", '1 /* outer; /* inner; */ end */', '1 -- comment;\n']) {
     const sql = `select ${expression}; select 2;`

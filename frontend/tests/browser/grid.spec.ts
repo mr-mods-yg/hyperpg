@@ -72,6 +72,23 @@ test('switching back to a table restores cached rows without another read', asyn
   expect((await state(page)).reads).toEqual(['items', 'other'])
 })
 
+test('a selection follows its PostgreSQL row and does not transfer to a different page', async ({ page }) => {
+  await cell(page, 0, 1).click()
+  await page.evaluate(() => {
+    const rows = (window as any).gridTestState.rows
+    rows.unshift(['1000', 'different first row', null, false])
+    for (let id = 31; id <= 110; id++) rows.push([String(id), 'row ' + id, null, false])
+  })
+  await page.keyboard.press('F5')
+  await expect(cell(page, 1, 1)).toHaveText('alpha')
+  await expect(cell(page, 1, 1)).toHaveAttribute('aria-selected', 'true')
+  await expect(cell(page, 1, 1)).toBeFocused()
+  await expect(cell(page, 0, 1)).toHaveAttribute('aria-selected', 'false')
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(cell(page, 0, 0)).toHaveText('100')
+  await expect(page.getByRole('gridcell', { selected: true })).toHaveCount(0)
+})
+
 test('drag, Shift, Ctrl and keyboard selection copy CSV through the browser clipboard', async ({ page }) => {
   const start = await cell(page, 0, 1).boundingBox()
   const end = await cell(page, 1, 2).boundingBox()

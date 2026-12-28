@@ -11,18 +11,18 @@ import (
 
 func TestTableQueryParts(t *testing.T) {
 	cols := []ColumnInfo{{Name: "id"}, {Name: `na"me`}}
-	where, order, args, err := tableQueryParts(cols, TableQueryOptions{Filters: []TableFilter{{Column: `na"me`, Operator: "eq", Value: `x' OR true --`}, {Column: "id", Operator: "between", Value: "1", Value2: "3"}}, Sort: []TableSort{{Column: `na"me`, Direction: "desc"}}})
+	where, order, args, err := tableQueryParts(cols, TableQueryOptions{Filters: []TableFilter{{Column: `na"me`, Operator: "eq", Value: `x' OR true --`}, {Column: "id", Operator: "between", Value: "1", Value2: "3"}}, Sort: []TableSort{{Column: `na"me`, Direction: "desc"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(where, "OR true") || !strings.Contains(where, `"na""me" = $1`) || !strings.Contains(where, "BETWEEN $2 AND $3") || len(args) != 3 {
 		t.Fatalf("unsafe query: %q %#v", where, args)
 	}
-	if !strings.Contains(order, `"na""me" DESC`) || !strings.Contains(order, "tableoid") {
+	if !strings.Contains(order.sql(false), `"na""me" DESC`) || !strings.Contains(order.sql(false), "tableoid") {
 		t.Fatal(order)
 	}
 	for _, o := range []TableQueryOptions{{Filters: []TableFilter{{Column: "missing", Operator: "eq"}}}, {Filters: []TableFilter{{Column: "id", Operator: "injection"}}}, {Sort: []TableSort{{Column: "id", Direction: "asc; drop table x"}}}} {
-		if _, _, _, err = tableQueryParts(cols, o); err == nil {
+		if _, _, _, err = tableQueryParts(cols, o, nil); err == nil {
 			t.Fatalf("accepted %#v", o)
 		}
 	}

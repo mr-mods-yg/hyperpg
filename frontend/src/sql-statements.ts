@@ -7,17 +7,19 @@ type Scan = {
   statements: StatementRange[]
 }
 
-/** Split SQL on top-level semicolons, ignoring delimiters in SQL literals and comments. */
+/** Split SQL on top-level semicolons, ignoring literals, comments and routine bodies. */
 function scan(sql: string): Scan {
   const boundaries = [0]
   const statements: StatementRange[] = []
   let codeFrom = -1, codeTo = -1
   const mark = (from: number, to: number) => { if (codeFrom < 0) codeFrom = from; codeTo = to }
   const flush = () => { if (codeFrom >= 0) statements.push({ from: codeFrom, to: codeTo }); codeFrom = codeTo = -1 }
+  const body = new SqlRoutineBody()
   let i = 0
   while (i < sql.length) {
     const c = sql[i], next = sql[i + 1]
     if (c === "'" || c === '"') {
+      body.punctuation()
       const start = i
       const quote = c; const escaped = c === "'" && i > 0 && /[eE]/.test(sql[i - 1]) && (i < 2 || !/[\w$\u0080-\uffff]/.test(sql[i - 2])); i++
       while (i < sql.length) {
@@ -38,6 +40,7 @@ function scan(sql: string): Scan {
         else i++
       }
     } else if (c === '$') {
+      body.punctuation()
       const start = i
       const tag = sql.slice(i).match(/^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/)?.[0]
       // Like Go's isIdentifierRune, whitespace never belongs to a tag.
@@ -46,8 +49,12 @@ function scan(sql: string): Scan {
       mark(start, i)
     } else if (c === ';') {
       if (codeFrom >= 0) codeTo = i + 1
-      boundaries.push(++i)
-      flush()
+      i++
+      body.nextStatement()
+      if (body.depth === 0) {
+        boundaries.push(i)
+        flush()
+      }
     } else if (/\s/.test(c)) i++
     else if (/[A-Za-z_\u0080-\uffff]/.test(c)) {
       // Identifiers and keywords are consumed whole, because PostgreSQL allows $
@@ -55,11 +62,51 @@ function scan(sql: string): Scan {
       const start = i
       i++
       while (i < sql.length && /[\w$\u0080-\uffff]/.test(sql[i]) && !/\s/.test(sql[i])) i++
+      if (body.prefix !== 'other' || body.depth > 0) body.word(sql.slice(start, i).toUpperCase())
       mark(start, i)
-    } else { mark(i, i + 1); i++ }
+    } else {
+      body.punctuation(c)
+      mark(i, i + 1); i++
+    }
   }
   flush()
   return { boundaries, statements }
+}
+
+// Keep the grammar in sync with sqlRoutineBody in the Go scanner.
+class SqlRoutineBody {
+  prefix: 'create' | 'routine-or-replace' | 'replace' | 'routine' | 'definition' | 'other' = 'create'
+  depth = 0
+  private parentheses = 0
+  private pendingBegin = false
+
+  nextStatement() {
+    this.prefix = 'create'
+    this.parentheses = 0
+    this.pendingBegin = false
+  }
+
+  punctuation(char?: string) {
+    this.pendingBegin = false
+    if (this.prefix !== 'definition') this.prefix = 'other'
+    else if (char === '(') this.parentheses++
+    else if (char === ')' && this.parentheses) this.parentheses--
+  }
+
+  word(word: string) {
+    if (this.pendingBegin && word === 'ATOMIC') {
+      this.depth++
+      this.nextStatement()
+      return
+    }
+    if (this.depth > 0 && this.prefix === 'create' && word === 'END') this.depth--
+    this.pendingBegin = this.prefix === 'definition' && this.parentheses === 0 && word === 'BEGIN'
+    if (this.prefix === 'create' && word === 'CREATE') this.prefix = 'routine-or-replace'
+    else if (this.prefix === 'routine-or-replace' && word === 'OR') this.prefix = 'replace'
+    else if (this.prefix === 'replace' && word === 'REPLACE') this.prefix = 'routine'
+    else if ((this.prefix === 'routine-or-replace' || this.prefix === 'routine') && (word === 'FUNCTION' || word === 'PROCEDURE')) this.prefix = 'definition'
+    else if (this.prefix !== 'definition') this.prefix = 'other'
+  }
 }
 
 /** Return the range of the statement containing the cursor, trimmed of surrounding whitespace. */

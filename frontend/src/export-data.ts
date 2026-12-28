@@ -19,6 +19,13 @@ export function exportData(columns: string[], rows: unknown[][], format: ExportF
   }
   if (!table) throw new Error('A table is required for SQL export.')
   const name = `${quoteIdentifier(table.schema)}.${quoteIdentifier(table.name)}`
-  const literal = (value: unknown) => value === undefined ? 'DEFAULT' : value === null ? 'NULL' : typeof value === 'boolean' ? value ? 'TRUE' : 'FALSE' : `E'${text(value).split('\\').join('\\\\').split("'").join("''")}'`
-  return rows.map((row) => `INSERT INTO ${name} (${columns.map(quoteIdentifier).join(', ')}) OVERRIDING SYSTEM VALUE VALUES (${row.map(literal).join(', ')});`).join('\n') + '\n'
+  if (!columns.length) return `INSERT INTO ${name} DEFAULT VALUES;\n`.repeat(rows.length)
+  const insert = `INSERT INTO ${name} (${columns.map(quoteIdentifier).join(', ')}) OVERRIDING SYSTEM VALUE VALUES`
+  const literal = (value: unknown) => {
+    if (value === undefined) return 'DEFAULT'
+    if (value === null) return 'NULL'
+    if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+    return `E'${text(value).split('\\').join('\\\\').split("'").join("''")}'`
+  }
+  return rows.map((row) => `${insert} (${row.map(literal).join(', ')});`).join('\n') + '\n'
 }

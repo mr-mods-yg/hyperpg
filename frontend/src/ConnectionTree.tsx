@@ -25,10 +25,12 @@ type Props = {
   connections: ConnectionInfo[]
   selectedConnectionId: string
   selectedDatabase: string
+  selectedDatabaseId: string
   selectedTable: TableInfo | null
   openingConnectionId: string
   refreshKey: number
   revisions: Record<string, number>
+  databaseRefreshes: Record<string, number>
   onSelectConnection: (id: string) => void
   onSelectDatabase: (connection: ConnectionInfo, database: string, table?: TableInfo) => void
   onEdit: (connection: ConnectionInfo) => void
@@ -39,6 +41,7 @@ type Props = {
 }
 
 const TREEITEM = '[role="treeitem"]'
+export const databaseCatalogKey = (connectionId: string, database: string) => JSON.stringify([connectionId, database])
 
 // Lets the owner move focus to a connection, e.g. right after connecting.
 export function focusConnectionItem(id: string) {
@@ -362,7 +365,9 @@ function ConnectionBranch(props: BranchProps) {
 
 function DatabaseBranch(props: BranchProps & { database: string; siblings: number }) {
   const { connection, database, selectedConnectionId, selectedDatabase, selectedTable, refreshKey, search } = props
+  const databaseRefresh = props.databaseRefreshes[databaseCatalogKey(connection.id, database)] ?? 0
   const active = selectedConnectionId === connection.id && selectedDatabase === database
+  const activeHandle = active ? props.selectedDatabaseId : ''
   const [expanded, setExpanded] = useState(active)
   const [tables, setTables] = useState<TableInfo[]>([])
   const [loading, setLoading] = useState(false)
@@ -382,7 +387,7 @@ function DatabaseBranch(props: BranchProps & { database: string; siblings: numbe
   useEffect(() => {
     if (!expanded) return
     let cancelled = false
-    const cacheKey = `${connection.id}:${database}:${refreshKey}`
+    const cacheKey = JSON.stringify([connection.id, database, refreshKey, databaseRefresh])
     const cached = tablesCache.get(cacheKey)
     if (cached) {
       setTables(cached)
@@ -393,7 +398,8 @@ function DatabaseBranch(props: BranchProps & { database: string; siblings: numbe
 
     setLoading(true)
     setError('')
-    PostgresService.OpenDatabase(connection.id, database)
+    const handleRequest = activeHandle ? Promise.resolve(activeHandle) : PostgresService.OpenDatabase(connection.id, database)
+    handleRequest
       .then((handle) => cancelled ? null : PostgresService.ListTables(handle))
       .then((result) => {
         if (cancelled || result === null) return
@@ -404,7 +410,7 @@ function DatabaseBranch(props: BranchProps & { database: string; siblings: numbe
       .catch((reason: unknown) => { if (!cancelled) setError(message(reason, 'Could not load tables.')) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [expanded, connection.id, database, refreshKey])
+  }, [expanded, connection.id, database, refreshKey, databaseRefresh, activeHandle])
 
   const filtered = tables.filter((table) => !search || `${table.schema}.${table.name}`.toLowerCase().includes(search))
   const schemas = new Map<string, TableInfo[]>()

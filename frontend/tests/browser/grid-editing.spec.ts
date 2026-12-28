@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { durableWorkspace } from './support/workspace'
 
 // Grid keyboard editing, clipboard, export and sidebar tree behaviour against
 // mocked desktop bindings; the real App and components run in Chromium.
@@ -23,7 +24,7 @@ export async function ListTables() { return ['items', 'other'].map(name => ({ sc
 function page(limit, offset) {
   const page = state.rows.slice(offset, offset + limit);
   return { columns, rows: structuredClone(page), rowCount: state.rows.length,
-    identities: page.map(row => ({ tableOID: '1', ctid: '(0,' + row[0] + ')', version: '1' })) };
+    identities: page.map(row => ({ tableOID: '1', ctid: '(0,' + row[0] + ')', version: state.versions?.[row[0]] ?? '1' })) };
 }
 export async function GetTableData(_id, _schema, _table, limit, offset) {
   if (state.holdReads) await new Promise(resolve => state.reads.push(resolve));
@@ -122,6 +123,70 @@ test('Delete sets nullable cells to NULL, explains skipped cells, and undo resto
   await expect(page.locator('tr.is-deleted')).toHaveCount(1)
 })
 
+test('Select All and Delete clears nullable cells without staging row deletion', async ({ page }) => {
+  await cell(page, 0, 2).click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Delete')
+  await expect(page.locator('tr.is-deleted')).toHaveCount(0)
+  await expect(cell(page, 0, 0)).toHaveText('1')
+  await expect(cell(page, 0, 2)).toHaveText('NULL')
+  await expect(cell(page, 39, 3)).toHaveText('NULL')
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click()
+  const [changes] = (await state(page)).saves
+  expect(changes).toHaveLength(40)
+  expect(changes.every((change: { kind: string }) => change.kind === 'update')).toBe(true)
+})
+
+test('a save keeps the caret but clears selection when a tuple version changes', async ({ page }) => {
+  const savedCell = cell(page, 0, 1)
+  await savedCell.dblclick()
+  await page.getByRole('textbox', { name: 'Edit name' }).fill('updated row')
+  await page.keyboard.press('Enter')
+  await page.evaluate(() => { (window as any).editState.versions = { '1': '2' } })
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click()
+  await expect(feedback(page)).toHaveText('Saved 1 change to public.items.')
+  await expect(savedCell).toBeFocused()
+  await expect(savedCell).toHaveText('updated row')
+  await expect(savedCell).toHaveAttribute('aria-selected', 'false')
+})
+
+test('a wide page limits rendered cells and keeps far-away cells keyboard accessible', async ({ page }) => {
+  const wideFixture = fixture + `
+    for (let column = 4; column < 100; column++) columns.push({ name: 'column_' + column, dataType: 'text', nullable: true });
+    state.rows = Array.from({ length: 500 }, (_, row) => [String(row + 1), 'name', null, null, ...columns.slice(4).map((_, column) => row + ':' + (column + 4))]);
+  `
+  await expect.poll(() => durableWorkspace(page)).toContain('"name":"items"')
+  await page.route('**/bindings/changeme/internal/database/postgresservice.*', route => route.fulfill({ contentType: 'text/javascript', body: wideFixture }))
+  await page.reload()
+  const grid = page.getByRole('grid', { name: 'public.items data' })
+  await expect(grid).toBeVisible()
+  await page.getByLabel('Rows per page').selectOption('500')
+  await expect(page.getByText('1–500 of 500 rows')).toBeVisible()
+  await expect(grid).toHaveAttribute('aria-rowcount', '501')
+  await expect(grid).toHaveAttribute('aria-colcount', '101')
+  expect(await grid.getByRole('gridcell').count()).toBeLessThan(1_000)
+
+  await cell(page, 0, 1).click()
+  await page.keyboard.press('Control+End')
+  const last = cell(page, 499, 99)
+  await expect(last).toBeFocused()
+  await expect(last).toHaveAttribute('aria-colindex', '101')
+  await expect(last.locator('..')).toHaveAttribute('aria-rowindex', '501')
+  await expect(last).toBeInViewport()
+  await page.keyboard.press('Control+c')
+  await expect.poll(() => clipboard(page)).toBe('499:99')
+  await page.keyboard.press('Enter')
+  await page.getByRole('textbox', { name: 'Edit column_99' }).fill('edited outside the first viewport')
+  await page.keyboard.press('Enter')
+  await expect(last).toHaveText('edited outside the first viewport')
+  await page.keyboard.press('Control+Home')
+  await expect(cell(page, 0, 0)).toBeFocused()
+  await expect(cell(page, 0, 0)).toBeInViewport()
+  await page.getByRole('button', { name: 'Sort by amount', exact: true }).focus()
+  await page.keyboard.press('End')
+  await expect(page.getByRole('button', { name: 'Sort by column_99', exact: true })).toBeFocused()
+})
+
 test('read-only cells explain why they cannot be edited', async ({ page }) => {
   await cell(page, 0, 0).dblclick()
   await expect(page.getByRole('textbox', { name: 'Edit id', exact: true })).toHaveCount(0)
@@ -196,7 +261,7 @@ test('filters close with Escape, validate empty values and focus new conditions'
   await page.getByRole('button', { name: 'Apply', exact: true }).click()
   await expect(page.getByLabel('Filter 1 value')).toBeFocused()
   await expect(page.getByLabel('Filter 1 value')).toHaveAttribute('aria-invalid', 'true')
-  await expect(page.getByText('Enter a value, or choose Is NULL / Is not NULL.')).toBeVisible()
+  await expect(page.getByText('Enter a value, or choose Is empty, Is NULL, or Is not NULL.')).toBeVisible()
   expect((await state(page)).queries).toHaveLength(0)
   await page.keyboard.press('Escape')
   await expect(page.locator('.filter-panel')).toHaveCount(0)
@@ -210,6 +275,30 @@ test('filters close with Escape, validate empty values and focus new conditions'
   await expect(clear.locator('svg.ui-icon')).toHaveCount(1)
   await clear.click()
   await expect(page.getByRole('button', { name: 'Filters', exact: true })).toBeVisible()
+})
+
+test('filters preserve explicit empty and whitespace text values', async ({ page }) => {
+  await page.getByRole('button', { name: 'Filters', exact: true }).click()
+  await page.getByRole('button', { name: 'Add condition' }).click()
+  await page.getByLabel('Filter 1 column').selectOption('note')
+  await page.getByLabel('Filter 1 operator').selectOption('isEmpty')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect.poll(async () => (await state(page)).queries[0]?.filters).toEqual([{ column: 'note', operator: 'eq', value: '', value2: '' }])
+
+  await page.getByRole('button', { name: 'Filters · 1', exact: true }).click()
+  await expect(page.getByLabel('Filter 1 operator')).toHaveValue('isEmpty')
+  await page.getByLabel('Filter 1 operator').selectOption('eq')
+  await page.getByLabel('Filter 1 value').fill('  ')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect.poll(async () => (await state(page)).queries[1]?.filters).toEqual([{ column: 'note', operator: 'eq', value: '  ', value2: '' }])
+
+  await page.getByRole('button', { name: 'Filters · 1', exact: true }).click()
+  await page.getByLabel('Filter 1 operator').selectOption('between')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect(page.getByLabel('Filter 1 end value')).toHaveAttribute('aria-invalid', 'true')
+  await page.getByRole('button', { name: 'Use empty string for condition 1, end value' }).click()
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect.poll(async () => (await state(page)).queries[2]?.filters).toEqual([{ column: 'note', operator: 'between', value: '  ', value2: '' }])
 })
 
 test('the connection tree is one Tab stop with arrow-key navigation', async ({ page }) => {

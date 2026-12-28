@@ -43,8 +43,8 @@ Choose **Stable** or **Nightly** in Settings. Stable releases use version tags o
 - Select cells by clicking or dragging. Shift extends a range, Ctrl/Cmd toggles individual cells, and clicking a row number selects the row. Arrow keys move the active cell; Shift+arrow extends the selection. Ctrl/Cmd+A selects the current page.
 - Ctrl/Cmd+C or **Copy CSV** copies a single selected cell as its raw value, and several cells as CSV with quoted commas, quotes, and line breaks. Disjoint selections retain their positions inside the selected rectangle; unselected fields and NULL values are empty. Column headers are omitted; choose **Copy with headers** in the cell menu to include them.
 - Double-click a cell or press Enter/F2 to edit. Enter finishes editing, Shift+Enter inserts a line break, and Escape cancels the current cell edit. Generated columns are read-only.
-- **Save changes** (Ctrl/Cmd+S) applies the draft in one transaction, and the grid stays on the same cell while the page refreshes. **Discard changes** restores the loaded page and can be undone. Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo and redo draft edits, and Delete sets the selected cells to NULL. Navigation, and closing the window, ask how to handle an unsaved draft.
-- Paging, sorting, and filtering keep the current rows visible (read-only) until the next page arrives. Clicking a column header a third time clears its sort.
+- **Save changes** (Ctrl/Cmd+S) applies the draft in one transaction, and the grid keeps your place while the page refreshes. **Discard changes** restores the loaded page and can be undone. Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo and redo draft edits. Delete sets selected cells to NULL, or stages row deletion when you select rows using their row numbers. Navigation and closing the window ask how to handle an unsaved draft.
+- Paging, sorting, and filtering keep the current rows visible (read-only) until the next page arrives. Rows can appear before the exact total finishes loading. Clicking a column header a third time clears its sort.
 - Right-click a cell to add a row above or below it, duplicate, delete or restore rows, set NULL, or revert cells. New rows use PostgreSQL defaults for untouched cells. Their position is temporary: after saving, rows are ordered by primary key, or by physical location when there is no primary key.
 
 ## Running SQL scripts
@@ -57,7 +57,7 @@ Tabs show a dot when a script or table has unsaved changes. Middle-click a tab o
 
 Table headers sort in PostgreSQL; **Filters** applies conditions across the table, while **Search this page** searches only loaded rows. **Structure** shows constraints and indexes and can generate SQL in a new script tab. Generated DDL includes columns, constraints, and independent indexes, and labels omitted PostgreSQL table properties; it is not a full schema backup.
 
-Include `COMMIT` when using an explicit transaction; an unfinished transaction is rolled back when execution ends.
+Include `COMMIT` when using an explicit transaction. An unfinished transaction rolls back when execution ends. Session settings and temporary tables are scoped to a single run.
 
 ## Project layout
 
@@ -71,12 +71,12 @@ Include `COMMIT` when using an explicit transaction; an unfinished transaction i
 
 ## Build from source
 
-You need Go 1.25, Node.js 22, and the Wails CLI `v3.0.0-beta.28`. Linux builds also need GTK 4 and WebKitGTK 6.0 development libraries.
+You need Go 1.26, Node.js 22.12 or later, and the Wails CLI `v3.1.0`. Linux builds also need GTK 4 and WebKitGTK 6.0 development libraries.
 
 Install the frontend dependencies and run the app in development mode:
 
 ```sh
-go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.28
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 cd frontend
 npm ci
 cd ..

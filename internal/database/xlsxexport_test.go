@@ -3,8 +3,11 @@ package database
 import (
 	"archive/zip"
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -559,11 +562,11 @@ func TestSaveExcelFileCleansUpAndReplaces(t *testing.T) {
 	}
 	original := excelWorkbookWriter
 	defer func() { excelWorkbookWriter = original }()
-	excelWorkbookWriter = func(*excelize.File, *os.File) (int64, error) { return 0, fmt.Errorf("disk full") }
+	excelWorkbookWriter = func(context.Context, *excelize.File, *os.File) error { return fmt.Errorf("disk full") }
 	if err := saveExcelFile(context.Background(), file, path); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("err = %v", err)
 	}
-	excelWorkbookWriter = func(*excelize.File, *os.File) (int64, error) { panic("writer bug") }
+	excelWorkbookWriter = func(context.Context, *excelize.File, *os.File) error { panic("writer bug") }
 	func() {
 		defer func() {
 			if recover() == nil {
@@ -578,6 +581,51 @@ func TestSaveExcelFileCleansUpAndReplaces(t *testing.T) {
 	}
 	if info, _ := os.Stat(path); info.Size() < 100 {
 		t.Fatal("a failed save damaged the existing file")
+	}
+}
+
+func TestExcelContextWriterCancelsBetweenChunks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var output strings.Builder
+	writer := excelContextWriter{ctx: ctx, out: excelTestWriter(func(data []byte) (int, error) {
+		cancel()
+		return output.Write(data)
+	})}
+	data := strings.Repeat("x", 256*1024)
+	written, err := io.WriteString(writer, data)
+	if !errors.Is(err, context.Canceled) || written == 0 || written >= len(data) || output.Len() != written {
+		t.Fatalf("write returned %d, %v and wrote %d bytes", written, err, output.Len())
+	}
+}
+
+type excelTestWriter func([]byte) (int, error)
+
+func (w excelTestWriter) Write(data []byte) (int, error) { return w(data) }
+
+func TestExcelStreamingRewritesZip64LocalVersion(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "test.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	archive := zip.NewWriter(file)
+	// A raw entry can declare a ZIP64 size without allocating gigabytes.
+	if _, err := archive.CreateRaw(&zip.FileHeader{Name: "sheet.xml", ReaderVersion: 20, UncompressedSize64: math.MaxUint32 + 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := setExcelZip64Versions(context.Background(), file); err != nil {
+		t.Fatal(err)
+	}
+	var localVersion [2]byte
+	if _, err := file.ReadAt(localVersion[:], 4); err != nil {
+		t.Fatal(err)
+	}
+	if version := binary.LittleEndian.Uint16(localVersion[:]); version != 45 {
+		t.Fatalf("local header version = %d, want 45", version)
 	}
 }
 

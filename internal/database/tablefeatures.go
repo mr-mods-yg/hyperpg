@@ -49,18 +49,24 @@ type SchemaCompletion struct {
 	Columns []string `json:"columns"`
 }
 
-func tableQueryParts(columns []ColumnInfo, options TableQueryOptions) (string, string, []any, error) {
+func tableQueryParts(columns []ColumnInfo, options TableQueryOptions, primaryKey []string) (string, tableOrder, []any, error) {
 	allowed := map[string]bool{}
 	for _, c := range columns {
 		allowed[c.Name] = true
 	}
+	for _, key := range primaryKey {
+		if !allowed[key] {
+			primaryKey = nil
+			break
+		}
+	}
 	conditions := []string{}
 	args := []any{}
-	order := []string{}
+	order := tableOrder{}
 	sorted := map[string]bool{}
 	for _, f := range options.Filters {
 		if !allowed[f.Column] {
-			return "", "", nil, fmt.Errorf("Unknown filter column: %s", f.Column)
+			return "", tableOrder{}, nil, fmt.Errorf("Unknown filter column: %s", f.Column)
 		}
 		col := pgx.Identifier{"hyperpg_row", f.Column}.Sanitize()
 		switch f.Operator {
@@ -70,7 +76,7 @@ func tableQueryParts(columns []ColumnInfo, options TableQueryOptions) (string, s
 			conditions = append(conditions, col+" IS NOT NULL")
 		case "eq", "ne", "gt", "gte", "lt", "lte", "contains", "between":
 			if f.Value == nil || (f.Operator == "between" && f.Value2 == nil) {
-				return "", "", nil, fmt.Errorf("Filter %s requires a value", f.Operator)
+				return "", tableOrder{}, nil, fmt.Errorf("Filter %s requires a value", f.Operator)
 			}
 			args = append(args, f.Value)
 			p := fmt.Sprintf("$%d", len(args))
@@ -79,7 +85,7 @@ func tableQueryParts(columns []ColumnInfo, options TableQueryOptions) (string, s
 			case "contains":
 				value, ok := f.Value.(string)
 				if !ok {
-					return "", "", nil, fmt.Errorf("Contains requires text")
+					return "", tableOrder{}, nil, fmt.Errorf("Contains requires text")
 				}
 				args[len(args)-1] = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 				conditions = append(conditions, col+"::text ILIKE '%' || "+p+`::text || '%' ESCAPE E'\\'`)
@@ -90,94 +96,28 @@ func tableQueryParts(columns []ColumnInfo, options TableQueryOptions) (string, s
 				conditions = append(conditions, col+" "+op+" "+p)
 			}
 		default:
-			return "", "", nil, fmt.Errorf("Unknown filter operator: %s", f.Operator)
+			return "", tableOrder{}, nil, fmt.Errorf("Unknown filter operator: %s", f.Operator)
 		}
 	}
 	for _, v := range options.Sort {
 		if !allowed[v.Column] {
-			return "", "", nil, fmt.Errorf("Unknown sort column: %s", v.Column)
+			return "", tableOrder{}, nil, fmt.Errorf("Unknown sort column: %s", v.Column)
 		}
 		dir := strings.ToUpper(v.Direction)
 		if dir != "ASC" && dir != "DESC" {
-			return "", "", nil, fmt.Errorf("Invalid sort direction: %s", v.Direction)
+			return "", tableOrder{}, nil, fmt.Errorf("Invalid sort direction: %s", v.Direction)
 		}
 		if !sorted[v.Column] {
-			order = append(order, pgx.Identifier{"hyperpg_row", v.Column}.Sanitize()+" "+dir)
+			order.columns = append(order.columns, tableOrderColumn{name: v.Column, descending: dir == "DESC"})
 			sorted[v.Column] = true
 		}
 	}
-	// Physical location is unique across partitions and provides a deterministic tie-breaker.
-	order = append(order, `"hyperpg_row".tableoid`, `"hyperpg_row".ctid`)
+	order.addTiebreaker(primaryKey, sorted)
 	where := ""
 	if len(conditions) > 0 {
 		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
-	return where, strings.Join(order, ", "), args, nil
-}
-
-func (s *PostgresService) GetFilteredTableData(connectionID, schema, table string, limit, offset int, options TableQueryOptions) (TableData, error) {
-	db, err := s.connection(connectionID)
-	if err != nil {
-		return TableData{}, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	columns, err := readTableColumns(ctx, db, schema, table)
-	if err != nil {
-		return TableData{}, err
-	}
-	if len(columns) == 0 {
-		return TableData{}, fmt.Errorf("That table is no longer available")
-	}
-	where, order, args, err := tableQueryParts(columns, options)
-	if err != nil {
-		return TableData{}, err
-	}
-	target := pgx.Identifier{schema, table}.Sanitize() + ` AS "hyperpg_row"`
-	var count int64
-	if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+target+where, args...).Scan(&count); err != nil {
-		return TableData{}, fmt.Errorf("Could not count table rows: %w", err)
-	}
-	if limit < 1 {
-		limit = 100
-	}
-	if limit > 500 {
-		limit = 500
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	selectCols := []string{`"hyperpg_row".tableoid::text`, `"hyperpg_row".ctid::text`, `"hyperpg_row".xmin::text`}
-	for _, c := range columns {
-		selectCols = append(selectCols, pgx.Identifier{"hyperpg_row", c.Name}.Sanitize()+"::text")
-	}
-	args = append(args, limit, offset)
-	query := fmt.Sprintf("SELECT %s FROM %s%s ORDER BY %s LIMIT $%d OFFSET $%d", strings.Join(selectCols, ", "), target, where, order, len(args)-1, len(args))
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return TableData{}, fmt.Errorf("Could not read table rows: %w", err)
-	}
-	defer rows.Close()
-	result := TableData{Columns: columns, Rows: [][]any{}, RowCount: count, Identities: []RowIdentity{}}
-	for rows.Next() {
-		values := make([]any, len(columns)+3)
-		dest := make([]any, len(values))
-		for i := range values {
-			dest[i] = &values[i]
-		}
-		if err = rows.Scan(dest...); err != nil {
-			return TableData{}, err
-		}
-		result.Identities = append(result.Identities, RowIdentity{TableOID: values[0].(string), CTID: values[1].(string), Version: values[2].(string)})
-		row := values[3:]
-		for i, c := range columns {
-			if c.DataType == "boolean" && row[i] != nil {
-				row[i] = row[i] == "true"
-			}
-		}
-		result.Rows = append(result.Rows, row)
-	}
-	return result, rows.Err()
+	return where, order, args, nil
 }
 
 func (s *PostgresService) GetSchemaCompletions(connectionID string) ([]SchemaCompletion, error) {
@@ -377,9 +317,19 @@ func (s *PostgresService) ExportTableData(connectionID, schema, table string, op
 		return err
 	}
 	if len(columns) == 0 {
-		return fmt.Errorf("That table is no longer available")
+		if format != "sql" {
+			return fmt.Errorf("No exportable columns")
+		}
+		if err := checkBaseTable(ctx, db, schema, table); err != nil {
+			return err
+		}
 	}
-	where, order, args, err := tableQueryParts(columns, options)
+	target := pgx.Identifier{schema, table}.Sanitize()
+	primaryKey, err := readTablePrimaryKey(ctx, db, target)
+	if err != nil {
+		return err
+	}
+	where, order, args, err := tableQueryParts(columns, options, primaryKey)
 	if err != nil {
 		return err
 	}
@@ -395,10 +345,15 @@ func (s *PostgresService) ExportTableData(connectionID, schema, table string, op
 		exportCols = append(exportCols, c)
 	}
 	if len(selectCols) == 0 {
-		return fmt.Errorf("No exportable columns")
+		// Keep one output row per source row for DEFAULT VALUES inserts.
+		selectCols = append(selectCols, "NULL::text")
 	}
-	target := pgx.Identifier{schema, table}.Sanitize()
-	rows, err := db.QueryContext(ctx, "SELECT "+strings.Join(selectCols, ", ")+" FROM "+target+` AS "hyperpg_row"`+where+" ORDER BY "+order, args...)
+	read, err := beginTableRead(ctx, db, columns)
+	if err != nil {
+		return err
+	}
+	defer read.close()
+	rows, err := read.QueryContext(ctx, "SELECT "+strings.Join(selectCols, ", ")+" FROM "+target+` AS "hyperpg_row"`+where+" ORDER BY "+order.sql(false), args...)
 	if err != nil {
 		return fmt.Errorf("Could not read table rows: %w", err)
 	}
@@ -431,13 +386,17 @@ func (s *PostgresService) ExportTableData(connectionID, schema, table string, op
 			return err
 		}
 	}
+	quotedNames := make([]string, len(names))
+	for i, name := range names {
+		quotedNames[i] = pgx.Identifier{name}.Sanitize()
+	}
+	values := make([]sql.NullString, len(selectCols))
+	dest := make([]any, len(values))
+	for i := range values {
+		dest[i] = &values[i]
+	}
 	first := true
 	for rows.Next() {
-		values := make([]sql.NullString, len(exportCols))
-		dest := make([]any, len(values))
-		for i := range values {
-			dest[i] = &values[i]
-		}
 		if err = rows.Scan(dest...); err != nil {
 			return err
 		}
@@ -479,10 +438,14 @@ func (s *PostgresService) ExportTableData(connectionID, schema, table string, op
 				return err
 			}
 		case "sql":
-			quotedNames := make([]string, len(names))
+			if len(names) == 0 {
+				if _, err = fmt.Fprintf(writer, "INSERT INTO %s DEFAULT VALUES;\n", target); err != nil {
+					return err
+				}
+				break
+			}
 			literals := make([]string, len(names))
 			for i, v := range values {
-				quotedNames[i] = pgx.Identifier{names[i]}.Sanitize()
 				if !v.Valid {
 					literals[i] = "NULL"
 				} else {
@@ -497,6 +460,9 @@ func (s *PostgresService) ExportTableData(connectionID, schema, table string, op
 		first = false
 	}
 	if err = rows.Err(); err != nil {
+		return err
+	}
+	if err = read.finish(); err != nil {
 		return err
 	}
 	if format == "json" {

@@ -3,6 +3,11 @@
 /* Loading: keep the previous rows visible but darkened, with a centred box
    holding the status label and a simple square indeterminate bar. */
 .data-grid-wrap { position: relative; }
+.editable-grid .data-grid-scroll.is-windowed { overflow-anchor: none; scroll-padding-inline-start: 44px; }
+.editable-grid .data-grid.is-windowed { table-layout: fixed; }
+.editable-grid .data-grid.is-windowed th small { overflow: hidden; text-overflow: ellipsis; }
+.editable-grid .data-grid .grid-row-gap td,
+.editable-grid .data-grid .grid-column-gap { padding: 0; border: 0; }
 .data-grid-wrap.is-loading .data-grid tbody { opacity: .45; transition: opacity .2s ease .15s; }
 .grid-refresh-overlay {
   position: absolute; inset: 0; z-index: 6; display: grid; place-items: center;

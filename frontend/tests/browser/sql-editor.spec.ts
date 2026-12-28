@@ -139,6 +139,20 @@ test('a cancel sent before the backend registers the run is retried until it lan
   expect(await page.evaluate(() => (window as any).sqlEditorState.cancels.length)).toBe(settled)
 })
 
+test('expanded results keep Cancel available and give Escape to the running query', async ({ page }) => {
+  const editor = await openEditor(page)
+  await editor.fill('SELECT pg_sleep(60);')
+  await page.getByRole('button', { name: 'Run script', exact: true }).click()
+  await page.getByRole('button', { name: 'Expand results' }).click()
+  const results = page.getByRole('region', { name: 'Query results' })
+  await expect(results.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(results.getByRole('status').filter({ hasText: 'Query cancelled' })).toBeVisible()
+  await expect(results.getByRole('button', { name: 'Restore editor' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(results.getByRole('button', { name: 'Expand results' })).toBeVisible()
+})
+
 test('multi-statement errors name the failed statement and mark it in the editor', async ({ page }) => {
   const editor = await openEditor(page)
   await editor.fill('SELECT 1;\nUPDATE users SET name = name;\nSELECT nme FROM users;\nSELECT 4;\nSELECT 5;')

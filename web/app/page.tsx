@@ -319,7 +319,7 @@ export default function Home() {
             <p className="hero-sub">
               HyperPG is a lightweight desktop client for exploring schemas, tables and rows — with staged,
               transactional editing, a real SQL editor, server-side filtering, and exports to CSV, JSON, SQL
-              and Excel. Paste a connection URL and you're in.
+              and Excel. Paste a connection URL and you&apos;re in.
             </p>
             <div className="hero-ctas">
               <a className="btn btn-primary btn-lg" href={WIN_DOWNLOAD}>
@@ -337,7 +337,7 @@ export default function Home() {
         <section id="features" className="section section-features">
           <div className="container">
             <div className="section-head">
-              <h2>Everything you need to work with Postgres, nothing you don't</h2>
+              <h2>Everything you need to work with Postgres, nothing you don&apos;t</h2>
               <p className="section-sub">
                 A focused desktop app — not a bloated suite. Every feature is built around one idea: let you look
                 at your data and change it safely, fast.
@@ -392,7 +392,7 @@ export default function Home() {
                 <ul className="check-list">
                   <li>Server-side filter conditions and clickable column sorts across the whole table</li>
                   <li>F5 refresh with rows visible-but-dimmed — and an automatic step back to a valid page if another session changed the row count</li>
-                  <li>Search only the loaded page when you just need to scan what's on screen</li>
+                  <li>Search only the loaded page when you just need to scan what&apos;s on screen</li>
                   <li>Inspect keys, indexes and constraints, and generate SQL from the Structure view</li>
                 </ul>
               </div>
@@ -409,7 +409,7 @@ export default function Home() {
                   data leaves cleanly, with exact values preserved.
                 </p>
                 <ul className="check-list">
-                  <li>Copy one cell's raw value, or a multi-cell selection as CSV (with or without headers)</li>
+                  <li>Copy one cell&apos;s raw value, or a multi-cell selection as CSV (with or without headers)</li>
                   <li>Stream every row matching your filters to CSV, JSON or SQL files</li>
                   <li>Export a database to Excel: one sheet per table, typed values, one consistent snapshot</li>
                   <li>SQL exports keep identity values and skip computed columns</li>
